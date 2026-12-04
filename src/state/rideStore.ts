@@ -1,11 +1,12 @@
 import { getHex9 } from '@/core/spatialEngine';
-import { vehicleIcons } from '@/features/customer/booking/VehicleCard';
+import { vehicleIcons } from '@/constants/vehicleIcons';
 import { getActiveFareSurcharge } from '@/lib/fareSurcharge';
 import { getDistanceMatrix } from '@/lib/google/mapsApi';
 import {
   cancelOrder,
   createOrder,
   fetchCustomerOrderHistory,
+  RIDE_HISTORY_PAGE_SIZE,
   fetchOrderDriver,
   subscribeToOrderUpdates,
   unsubscribeFromOrder,
@@ -90,6 +91,9 @@ interface RideState {
   // History
   rideHistory: RideHistoryItem[];
   isLoadingHistory: boolean;
+  isLoadingMoreHistory: boolean;
+  /** True while the last page fetched was full, i.e. older rides may exist. */
+  historyHasMore: boolean;
 
   // Vehicle options with pricing, fetched from vehicle_classes_public
   vehicleOptions: VehicleOption[];
@@ -129,6 +133,7 @@ interface RideState {
   completeRide: (update?: OrderUpdatePayload) => void;
   rateRide: (rideId: string, rating: number, comment?: string) => Promise<void>;
   fetchRideHistory: () => Promise<void>;
+  loadMoreRideHistory: () => Promise<void>;
   resetRide: () => void;
 }
 
@@ -171,6 +176,8 @@ export const useRideStore = create<RideState>((set, get) => ({
   fareReceipt: null,
   rideHistory: [],
   isLoadingHistory: false,
+  isLoadingMoreHistory: false,
+  historyHasMore: false,
   vehicleOptions: [],
   vehicleRates: {},
   isFareCalculating: false,
@@ -686,9 +693,29 @@ export const useRideStore = create<RideState>((set, get) => ({
     set({ isLoadingHistory: true });
     try {
       const history = await fetchCustomerOrderHistory();
-      set({ rideHistory: history });
+      set({ rideHistory: history, historyHasMore: history.length >= RIDE_HISTORY_PAGE_SIZE });
     } finally {
       set({ isLoadingHistory: false });
+    }
+  },
+
+  // Appends the next (older) page of history.
+  loadMoreRideHistory: async () => {
+    const { rideHistory, historyHasMore, isLoadingMoreHistory, isLoadingHistory } = get();
+    if (!historyHasMore || isLoadingMoreHistory || isLoadingHistory) return;
+
+    set({ isLoadingMoreHistory: true });
+    try {
+      const page = await fetchCustomerOrderHistory({ offset: rideHistory.length });
+      set((state) => {
+        const knownIds = new Set(state.rideHistory.map((r) => r.id));
+        return {
+          rideHistory: [...state.rideHistory, ...page.filter((r) => !knownIds.has(r.id))],
+          historyHasMore: page.length >= RIDE_HISTORY_PAGE_SIZE,
+        };
+      });
+    } finally {
+      set({ isLoadingMoreHistory: false });
     }
   },
 

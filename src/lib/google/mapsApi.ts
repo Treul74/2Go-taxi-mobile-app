@@ -770,12 +770,48 @@ export async function snapToRoads(
   }
 }
 
+// Roads API calls are billed per request, so nearestRoad() remembers answers
+// (keyed on ~1 m) for a while and shares one request between identical
+// concurrent callers. Bounded so a long drive can't grow it without limit.
+const NEAREST_ROAD_CACHE_TTL_MS = 10 * 60 * 1000;
+const NEAREST_ROAD_CACHE_MAX = 200;
+type RoadPoint = { latitude: number; longitude: number };
+const nearestRoadCache = new Map<string, { value: RoadPoint | null; at: number }>();
+const nearestRoadInFlight = new Map<string, Promise<RoadPoint | null>>();
+
 /**
- * Find the nearest road point for a single set of coordinates
+ * Find the nearest road point for a single set of coordinates.
+ * Cached and de-duplicated — see NEAREST_ROAD_CACHE_* above.
  */
-export async function nearestRoad(
-  location: { latitude: number; longitude: number }
-): Promise<{ latitude: number; longitude: number } | null> {
-  const points = await snapToRoads([location], false);
-  return points.length > 0 ? points[0] : null;
+export async function nearestRoad(location: RoadPoint): Promise<RoadPoint | null> {
+  const key = `${location.latitude.toFixed(5)},${location.longitude.toFixed(5)}`;
+
+  const cached = nearestRoadCache.get(key);
+  if (cached && Date.now() - cached.at < NEAREST_ROAD_CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  const pending = nearestRoadInFlight.get(key);
+  if (pending) return pending;
+
+  const request = snapToRoads([location], false)
+    .then((points) => {
+      const value = points.length > 0 ? points[0] : null;
+      // Only remember real answers — an empty result may just be a failed
+      // request, and caching it would hide the road for the whole TTL.
+      if (value) {
+        if (nearestRoadCache.size >= NEAREST_ROAD_CACHE_MAX) {
+          const oldest = nearestRoadCache.keys().next().value;
+          if (oldest !== undefined) nearestRoadCache.delete(oldest);
+        }
+        nearestRoadCache.set(key, { value, at: Date.now() });
+      }
+      return value;
+    })
+    .finally(() => {
+      nearestRoadInFlight.delete(key);
+    });
+
+  nearestRoadInFlight.set(key, request);
+  return request;
 }

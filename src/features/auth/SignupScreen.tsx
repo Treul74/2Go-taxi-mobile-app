@@ -131,12 +131,30 @@ export function SignupScreen() {
       return;
     }
 
+    // [SIGNUP-DEBUG] TEMP — remove once signup is verified end to end.
+    const signUpName = `${firstName.trim()} ${lastName.trim()}`.trim();
+    const debugHost = (process.env.EXPO_PUBLIC_INSFORGE_URL ?? '').replace(/^(https?:\/\/[^/]+).*$/, '$1');
+    console.log('[SIGNUP-DEBUG] baseUrl host:', debugHost);
+    console.log('[SIGNUP-DEBUG] payload:', {
+      email: email.trim(),
+      namePresent: signUpName.length > 0,
+      passwordLength: password.length,
+    });
+
     const { data, error } = await insforge.auth.signUp({
       email: email.trim(),
       password,
-      name: `${firstName.trim()} ${lastName.trim()}`.trim(),
+      name: signUpName,
     });
     setSubmitting(false);
+
+    console.log('[SIGNUP-DEBUG] response:', {
+      error: error ? { message: error.message, statusCode: (error as { statusCode?: number }).statusCode } : null,
+      userId: data?.user?.id ?? null,
+      requireEmailVerification: data?.requireEmailVerification ?? null,
+      accessToken: data?.accessToken ? `${data.accessToken.slice(0, 6)}…` : null,
+      hasRefreshToken: !!data?.refreshToken,
+    });
 
     if (error) {
       Alert.alert('Could not create account', error.message);
@@ -173,7 +191,10 @@ export function SignupScreen() {
       }
 
       await setAuthed(true, data?.refreshToken, data?.user?.id);
-      router.replace('/(customer)/discover');
+      router.replace('/');
+    } else {
+      // Neither verification required nor a session returned: don't fail silently.
+      Alert.alert('Could not create account', 'Unexpected response from the server. Please try again.');
     }
   };
 

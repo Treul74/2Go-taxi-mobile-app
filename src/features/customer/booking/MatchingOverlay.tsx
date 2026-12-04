@@ -1,4 +1,5 @@
 import { BackButton } from '@/components/ui';
+import { useShallow } from 'zustand/react/shallow';
 import { useCurrentLocation } from '@/hooks/useCurrentLocation';
 import { formatDisplayAddress } from '@/lib';
 import { updateOrderPickup } from '@/features/customer/services/orders';
@@ -48,7 +49,9 @@ function formatCountdown(totalSeconds: number): string {
  * Auto-advances from searching -> expanded after AUTO_EXPAND_SECONDS.
  */
 export function MatchingOverlay({ onCancel, onPhaseChange }: MatchingOverlayProps) {
-  const { pickup, setPickup, orderId } = useRideStore();
+  const { pickup, setPickup, orderId } = useRideStore(
+    useShallow((s) => ({ pickup: s.pickup, setPickup: s.setPickup, orderId: s.orderId })),
+  );
   const { location: currentLocation } = useCurrentLocation();
   const insets = useSafeAreaInsets();
 
@@ -122,7 +125,7 @@ export function MatchingOverlay({ onCancel, onPhaseChange }: MatchingOverlayProp
     .onUpdate((event) => {
       const range = EXPANDED_SHEET_HEIGHT - COLLAPSED_SHEET_HEIGHT;
       const delta = -event.translationY / range;
-      sheetProgress.value = Math.min(1, Math.max(0, dragStartProgress.value + delta));
+      sheetProgress.set(Math.min(1, Math.max(0, dragStartProgress.value + delta)));
     })
     .onEnd((event) => {
       let nextPhase: MatchingPhase;
@@ -131,9 +134,9 @@ export function MatchingOverlay({ onCancel, onPhaseChange }: MatchingOverlayProp
       } else if (event.velocityY > 500) {
         nextPhase = 'searching';
       } else {
-        nextPhase = sheetProgress.value > 0.5 ? 'expanded' : 'searching';
+        nextPhase = sheetProgress.get() > 0.5 ? 'expanded' : 'searching';
       }
-      sheetProgress.value = withTiming(nextPhase === 'expanded' ? 1 : 0, { duration: 200 });
+      sheetProgress.set(withTiming(nextPhase === 'expanded' ? 1 : 0, { duration: 200 }));
       runOnJS(setSheetPhase)(nextPhase);
     });
 

@@ -1,4 +1,5 @@
 import { CompassButton, Map } from '@/components/map';
+import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, Input } from '@/components/ui';
 import { LocationSearchModal } from '@/features/customer/booking/LocationSearchModal';
 import { MapPickerModal } from '@/features/customer/booking/MapPickerModal';
@@ -10,7 +11,6 @@ import { calculateBearing } from '@/lib/routeSnapping';
 import {
   applyManualPose,
   attachMap,
-  detachMap,
   fitPointsNow,
   getCurrentPose,
   recenterOnLocation,
@@ -21,7 +21,7 @@ import * as GPSManager from '@/navigation/NavigationEngine/GPSManager';
 import { fetchRoute } from '@/navigation/NavigationEngine/RouteEngine';
 import { useDriverStore } from '@/state';
 import type { Location } from '@/types';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Keyboard, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
@@ -36,7 +36,9 @@ const NAV_CAMERA_ZOOM = 17;
  * Allows drivers to navigate point-to-point without an active ride.
  */
 export default function DriverNavigateScreen() {
-    const { currentLocation } = useDriverStore();
+    const { currentLocation } = useDriverStore(
+    useShallow((s) => ({ currentLocation: s.currentLocation })),
+  );
 
     // -- State --
     const [startLocation, setStartLocation] = useState<Location | null>(
@@ -85,7 +87,7 @@ export default function DriverNavigateScreen() {
     // fitPointsNow) instead of a mode-driven one.
     useFocusEffect(
         useCallback(() => {
-            attachMap({
+            const detach = attachMap({
                 // `Map`'s exposed `animateCamera` takes a bare `duration?: number`,
                 // not CameraController's `{ duration }` options object — same
                 // unwrap NavigationMap.tsx/CustomerHome.tsx already do.
@@ -93,7 +95,7 @@ export default function DriverNavigateScreen() {
                     mapRef.current?.animateCamera?.(camera, options.duration);
                 },
             });
-            return () => detachMap();
+            return detach;
         }, [])
     );
 
@@ -198,14 +200,7 @@ export default function DriverNavigateScreen() {
         };
     }, []);
 
-    // Route Preview Calculation
-    useEffect(() => {
-        if (startLocation && destinationLocation && !isNavigating) {
-            calculateRoute();
-        }
-    }, [startLocation, destinationLocation]);
-
-    const calculateRoute = async () => {
+    async function calculateRoute() {
         if (!startLocation || !destinationLocation) return;
 
         // Routing goes entirely through RouteEngine — the only file allowed
@@ -237,6 +232,13 @@ export default function DriverNavigateScreen() {
             }
         }
     };
+
+    // Route Preview Calculation
+    useEffect(() => {
+        if (startLocation && destinationLocation && !isNavigating) {
+            calculateRoute();
+        }
+    }, [startLocation, destinationLocation]);
 
     // TBT Advance Logic — also tracks live distance to the upcoming maneuver
     // for the turn preview pulse/color escalation.

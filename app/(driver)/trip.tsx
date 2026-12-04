@@ -1,3 +1,5 @@
+import { useNow } from '@/hooks/useNow';
+import { useShallow } from 'zustand/react/shallow';
 import {
     NavigationArrivalTime,
     NavigationCompass,
@@ -41,7 +43,9 @@ export default function DriverTripScreen() {
         completeTrip,
         updateLocation,
         vehicleType,
-    } = useDriverStore();
+    } = useDriverStore(
+    useShallow((s) => ({ currentTrip: s.currentTrip, tripStatus: s.tripStatus, tripStartTime: s.tripStartTime, waitingDuration: s.waitingDuration, startTrip: s.startTrip, completeTrip: s.completeTrip, updateLocation: s.updateLocation, vehicleType: s.vehicleType })),
+  );
     const navigation = useNavigation();
 
     // Engine-owned — read from NavigationStore, not mirrored into local
@@ -248,14 +252,15 @@ export default function DriverTripScreen() {
         ? calculateDistanceKm(driverLocation.latitude, driverLocation.longitude, currentTrip.destination.latitude, currentTrip.destination.longitude).toFixed(1)
         : '...';
 
+    const now = useNow();
     const arrivalTime = useMemo(() => {
         const parsedDistance = distance === '...' ? NaN : parseFloat(distance);
         if (!Number.isFinite(parsedDistance)) return '...';
         
         const mins = Math.ceil(parsedDistance * 2);
-        const arrival = new Date(Date.now() + mins * 60000);
+        const arrival = new Date(now + mins * 60000);
         return arrival.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }, [distance]);
+    }, [distance, now]);
 
     if (!currentTrip || !vehicleType) {
         return null;

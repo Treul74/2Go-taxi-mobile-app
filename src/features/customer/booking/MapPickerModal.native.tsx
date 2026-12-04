@@ -1,3 +1,4 @@
+import { getMapProvider } from '@/components/map/mapProvider';
 import { BackButton, Button } from '@/components/ui';
 import { formatDisplayAddress } from '@/lib';
 import { nearestRoad, reverseGeocode } from '@/lib/google';
@@ -29,14 +30,14 @@ interface MapPickerModalProps {
 // Import MapView components conditionally
 let MapView: any = null;
 let Marker: any = null;
-let PROVIDER_GOOGLE: any = null;
+let mapProvider: any = undefined;
 let hasNativeModule = false;
 
 try {
   const maps = require('react-native-maps');
   MapView = maps.default;
   Marker = maps.Marker;
-  PROVIDER_GOOGLE = maps.PROVIDER_GOOGLE;
+  mapProvider = getMapProvider(maps);
   hasNativeModule = true;
 } catch (error) {
   hasNativeModule = false;
@@ -231,7 +232,7 @@ export function MapPickerModal({
       onRequestClose={onClose}
     >
       <View style={styles.container}>
-        <StatusBar barStyle="dark-content" backgroundColor="transparent" translucent />
+        <StatusBar barStyle="dark-content" />
 
         {/* Floating Back Button - Anchored just above the bottom card, whatever its height */}
         <BackButton
@@ -301,12 +302,15 @@ export function MapPickerModal({
         <View style={styles.mapContainer}>
           <MapView
             ref={mapRef}
-            provider={PROVIDER_GOOGLE}
+            provider={mapProvider}
             style={styles.map}
             initialRegion={getInitialRegion()}
             mapType={mapType}
             onRegionChangeComplete={handleRegionChangeComplete}
             showsUserLocation={true}
+            showsBuildings={true}
+            showsPointsOfInterests={true}
+            pitchEnabled={false}
             showsMyLocationButton={false}
             showsCompass={false}
             toolbarEnabled={false}
@@ -444,7 +448,7 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   map: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   centerPin: {
     position: 'absolute',

@@ -38,12 +38,12 @@ export function Card({
   
   const handlePressIn = () => {
     if (onPress) {
-      scale.value = withSpring(0.98, { damping: 15, stiffness: 400 });
+      scale.set(withSpring(0.98, { damping: 15, stiffness: 400 }));
     }
   };
   
   const handlePressOut = () => {
-    scale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    scale.set(withSpring(1, { damping: 15, stiffness: 400 }));
   };
   
   // Build variant classes

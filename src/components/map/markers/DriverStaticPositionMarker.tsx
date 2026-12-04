@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import { useBriefViewTracking } from '@/hooks/useBriefViewTracking';
+import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import NavigationArrow from '@/assets/svg/NavigationArrow';
 import { colors } from '@/constants/theme';
@@ -21,12 +22,15 @@ export function DriverStaticPositionMarker({
   zIndex,
 }: DriverStaticPositionMarkerProps) {
   const heading = useHeading() ?? 0;
+  // The arrow rotates with heading, so re-capture the marker briefly when heading
+  // changes (10° steps) instead of re-rasterizing it every frame.
+  const tracksViewChanges = useBriefViewTracking(Math.round(heading / 10));
 
   // We use useAnimatedMarker for position interpolation only (heading is hardcoded to 0).
   const { animatedProps } = useAnimatedMarker({ coordinate, heading: 0 });
 
   // Freeze coordinate identity after mount so Reanimated can own it natively
-  const initialCoordinate = useRef(coordinate).current;
+  const [initialCoordinate] = useState(coordinate);
 
   if (!AnimatedMapMarker) {
     return null;
@@ -38,7 +42,7 @@ export function DriverStaticPositionMarker({
       coordinate={initialCoordinate}
       anchor={CENTER_ANCHOR}
       flat={true}
-      tracksViewChanges={true}
+      tracksViewChanges={tracksViewChanges}
       zIndex={zIndex}
     >
       <View style={styles.circle}>

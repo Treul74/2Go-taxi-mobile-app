@@ -1,4 +1,5 @@
 import { Button, Card } from '@/components/ui';
+import { useShallow } from 'zustand/react/shallow';
 import { formatCurrency } from '@/lib/fareCalculator';
 import { useDriverStore } from '@/state';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,7 +17,9 @@ import { TripSummaryCard } from '@/features/driver/trip';
  * as-is (no store resets, no offline calls).
  */
 export default function DriverTripSummaryScreen() {
-  const { lastTripSummary, finishTrip } = useDriverStore();
+  const { lastTripSummary, finishTrip } = useDriverStore(
+    useShallow((s) => ({ lastTripSummary: s.lastTripSummary, finishTrip: s.finishTrip })),
+  );
 
   const handleDone = () => {
     router.replace('/rating/driver');

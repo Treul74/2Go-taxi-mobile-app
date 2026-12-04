@@ -52,19 +52,21 @@ export const RideActionSlider: React.FC<RideActionSliderProps> = ({
         .onUpdate((event) => {
             const translation = event.translationX;
             // Clamp value between 0 and MAX_TRANSLATE
-            translateX.value = Math.max(0, Math.min(translation, MAX_TRANSLATE));
+            translateX.set(Math.max(0, Math.min(translation, MAX_TRANSLATE)));
         })
         .onEnd(() => {
             if (translateX.value > MAX_TRANSLATE * 0.9) {
                 // Snap to end and trigger complete
-                translateX.value = withTiming(MAX_TRANSLATE, { duration: 150 }, (finished) => {
-                    if (finished) {
-                        runOnJS(handleComplete)();
-                    }
-                });
+                translateX.set(
+                    withTiming(MAX_TRANSLATE, { duration: 150 }, (finished) => {
+                        if (finished) {
+                            runOnJS(handleComplete)();
+                        }
+                    }),
+                );
             } else {
                 // Snap back to start
-                translateX.value = withSpring(0);
+                translateX.set(withSpring(0));
             }
         });
 

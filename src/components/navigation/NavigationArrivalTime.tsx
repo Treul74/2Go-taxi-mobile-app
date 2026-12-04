@@ -1,3 +1,4 @@
+import { useNow } from '@/hooks/useNow';
 import { colors } from '@/constants/theme';
 import { useEtaSeconds } from '@/navigation/NavigationEngine/NavigationHooks';
 import { Ionicons } from '@expo/vector-icons';
@@ -24,9 +25,10 @@ function formatClockTime(date: Date): string {
  */
 export function NavigationArrivalTime() {
   const etaSeconds = useEtaSeconds();
+  const now = useNow();
   if (etaSeconds === null) return null;
 
-  const arrival = new Date(Date.now() + etaSeconds * 1000);
+  const arrival = new Date(now + etaSeconds * 1000);
 
   return (
     <View className="flex-row items-center bg-white rounded-2xl px-3 py-2 shadow-md">

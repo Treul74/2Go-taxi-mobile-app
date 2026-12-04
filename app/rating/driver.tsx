@@ -1,4 +1,5 @@
 import { Button, RatingStars } from '@/components/ui';
+import { useShallow } from 'zustand/react/shallow';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
 import { useDriverStore } from '@/state';
@@ -14,7 +15,9 @@ import { BackHandler, Pressable, ScrollView, Text, View } from 'react-native';
  * trip-summary's handleDone, so the summary data is still available here.
  */
 export default function DriverRatingScreen() {
-  const { lastTripSummary, finishTrip, rateCustomer } = useDriverStore();
+  const { lastTripSummary, finishTrip, rateCustomer } = useDriverStore(
+    useShallow((s) => ({ lastTripSummary: s.lastTripSummary, finishTrip: s.finishTrip, rateCustomer: s.rateCustomer })),
+  );
   const navigation = useNavigation();
 
   const [overallRating, setOverallRating] = useState(0);

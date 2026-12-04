@@ -10,6 +10,7 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import type { MapProps } from './Map';
 import { MapPlaceholder } from './MapPlaceholder';
+import { getMapProvider } from './mapProvider';
 import { AnimatedUserLocation, AnimatedVehicleMarker, ArrivalTimeMarker, NavigationArrowMarker, SearchPulseMarker, UserLocationMarker, DriverStaticPositionMarker } from './markers';
 
 // Lazy import react-native-maps to handle missing native modules gracefully
@@ -17,7 +18,7 @@ let MapView: any = null;
 let Marker: any = null;
 let Polyline: any = null;
 let Polygon: any = null;
-let PROVIDER_GOOGLE: any = null;
+let mapProvider: any = undefined;
 let hasNativeModule = false;
 
 try {
@@ -26,7 +27,7 @@ try {
   Marker = maps.Marker;
   Polyline = maps.Polyline;
   Polygon = maps.Polygon;
-  PROVIDER_GOOGLE = maps.PROVIDER_GOOGLE;
+  mapProvider = getMapProvider(maps);
   hasNativeModule = true;
 } catch (error) {
   // react-native-maps not available (Expo Go)
@@ -358,21 +359,6 @@ export const Map = React.forwardRef<any, MapProps>(({
     getMapRef: () => mapRef.current,
   }));
 
-  // Check if we have an API key
-  const hasApiKey = hasGoogleMapsApiKey();
-
-  // Fallback to placeholder if no API key or native module not available
-  if (!hasApiKey || !hasNativeModule || !MapView) {
-    return (
-      <MapPlaceholder
-        showMarker={showUserMarker}
-        showRoute={showRoute}
-        pickupLabel={pickup?.address?.split(',')[0] || 'Pickup'}
-        destinationLabel={destination?.address?.split(',')[0] || 'Destination'}
-      />
-    );
-  }
-
   // Determine initial region
   const getInitialRegion = () => {
     const location = driverLocation || pickup || userLocation || {
@@ -441,6 +427,21 @@ export const Map = React.forwardRef<any, MapProps>(({
     }
   }, [pickup, destination, isReady, !!driverLocation, disableInternalCamera]);
 
+  // Check if we have an API key
+  const hasApiKey = hasGoogleMapsApiKey();
+
+  // Fallback to placeholder if no API key or native module not available
+  if (!hasApiKey || !hasNativeModule || !MapView) {
+    return (
+      <MapPlaceholder
+        showMarker={showUserMarker}
+        showRoute={showRoute}
+        pickupLabel={pickup?.address?.split(',')[0] || 'Pickup'}
+        destinationLabel={destination?.address?.split(',')[0] || 'Destination'}
+      />
+    );
+  }
+
   const handleMapReady = () => {
     setIsReady(true);
     onMapReady?.();
@@ -479,13 +480,13 @@ export const Map = React.forwardRef<any, MapProps>(({
     <View style={styles.container}>
       <MapView
         ref={mapRef}
-        provider={PROVIDER_GOOGLE}
+        provider={mapProvider}
         style={styles.map}
         initialRegion={getInitialRegion()}
         mapType={mapType}
         showsBuildings={true}
         showsIndoors={true}
-        showsPointsOfInterest={true}
+        showsPointsOfInterests={true}
         showsTraffic={false}
         showsScale={true}
         scrollEnabled={scrollEnabled}
@@ -494,7 +495,7 @@ export const Map = React.forwardRef<any, MapProps>(({
         showsMyLocationButton={false}
         showsCompass={true}
         rotateEnabled={true}
-        pitchEnabled={true}
+        pitchEnabled={false}
         toolbarEnabled={false}
         mapPadding={mapPadding ?? (navigationArrowMode ? { top: 0, right: 0, bottom: 200, left: 0 } : { top: 0, right: 0, bottom: 0, left: 0 })}
         onMapReady={handleMapReady}
@@ -648,14 +649,15 @@ export const Map = React.forwardRef<any, MapProps>(({
     </View>
   );
 });
+Map.displayName = 'Map';
 
 
 const styles = StyleSheet.create({
   container: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   map: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   zoomControls: {
     position: 'absolute',

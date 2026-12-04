@@ -1,3 +1,5 @@
+import { useNow } from '@/hooks/useNow';
+import { useShallow } from 'zustand/react/shallow';
 import {
   NavigationArrivalTime,
   NavigationCompass,
@@ -50,7 +52,9 @@ export default function DriverNavigationScreen() {
         startTripRetry,
         waitingStartTime,
         updateLocation,
-    } = useDriverStore();
+    } = useDriverStore(
+    useShallow((s) => ({ currentTrip: s.currentTrip, tripStatus: s.tripStatus, confirmArrival: s.confirmArrival, beginTrip: s.beginTrip, startTripRetry: s.startTripRetry, waitingStartTime: s.waitingStartTime, updateLocation: s.updateLocation })),
+  );
     const navigation = useNavigation();
 
     // Engine-owned — read from NavigationStore, not mirrored into local
@@ -115,7 +119,9 @@ export default function DriverNavigationScreen() {
     const handleRetryGPS = () => {
         setShowGpsTimeout(false);
         setGpsServicesDisabled(false);
-        GPSManager.acquire('foreground', 'driverBestNavigation').catch((error) => {
+        // start(), not acquire(): this screen already holds its one reference
+        // from mount, and a second acquire() would never be released.
+        GPSManager.start('foreground', 'driverBestNavigation').catch((error) => {
             if (error instanceof GPSManager.GPSManagerError && error.code === 'SERVICES_DISABLED') {
                 setGpsServicesDisabled(true);
             }
@@ -289,12 +295,13 @@ export default function DriverNavigationScreen() {
         ? calculateDistanceKm(driverLocation.latitude, driverLocation.longitude, currentTrip.pickup.latitude, currentTrip.pickup.longitude).toFixed(1)
         : '...';
 
+    const now = useNow();
     const arrivalTime = useMemo(() => {
         if (distance === '...') return '...';
         const mins = Math.ceil(parseFloat(distance) * 2);
-        const arrival = new Date(Date.now() + mins * 60000);
+        const arrival = new Date(now + mins * 60000);
         return arrival.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }, [distance]);
+    }, [distance, now]);
 
     const isNearPickup = useMemo(() => {
         if (!driverLocation || !currentTrip) return false;

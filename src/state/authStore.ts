@@ -1,4 +1,4 @@
-import { refreshSessionAndSyncAccessToken } from '@/lib/auth';
+import { refreshSessionAndSyncAccessToken, syncAuthAccessToken } from '@/lib/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 
@@ -28,6 +28,11 @@ interface AuthState {
     // tokenManager on sign-in/refresh, so getCurrentUser() silently returns
     // a null user even for a valid session.
     authUserId: string | null;
+    // True once the signed-in user's customers/drivers rows are loaded and
+    // verified (set by app/_layout.tsx). Protected routes and the post-login
+    // redirect wait for this, so nothing navigates on a half-loaded session.
+    sessionReady: boolean;
+    setSessionReady: (ready: boolean) => void;
     hydrate: () => Promise<void>;
     completeOnboarding: () => Promise<void>;
     setAuthed: (authed: boolean, refreshToken?: string, userId?: string) => Promise<void>;
@@ -40,12 +45,28 @@ interface AuthState {
     refreshSession: () => Promise<boolean>;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+// One refresh at a time: concurrent 401s share this promise, so a rotating
+// refresh token is never redeemed twice in parallel.
+let refreshInFlight: Promise<boolean> | null = null;
+
+// Set only when the server REJECTED the refresh token (not on logout, not on
+// a network failure), so the "session expired" notice is shown exactly then.
+let sessionRejected = false;
+export function consumeSessionRejected(): boolean {
+    const was = sessionRejected;
+    sessionRejected = false;
+    return was;
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
     hydrated: false,
     onboardingComplete: false,
     hasLoggedInBefore: false,
     authed: false,
     authUserId: null,
+    sessionReady: false,
+    setSessionReady: (ready) =>
+        set((state) => (state.sessionReady === ready ? state : { sessionReady: ready })),
 
     hydrate: async () => {
         const [onboarding, auth, storedRefreshToken] = await Promise.all([
@@ -96,7 +117,10 @@ export const useAuthStore = create<AuthState>((set) => ({
             set({ authed: true, hasLoggedInBefore: true, authUserId: userId ?? null });
         } else {
             await AsyncStorage.multiRemove([AUTH_KEY, REFRESH_TOKEN_KEY]);
-            set({ authed: false, authUserId: null });
+            // Also drop the in-memory access token so nothing can replay the
+            // previous user's token after logout.
+            syncAuthAccessToken(null);
+            set({ authed: false, authUserId: null, sessionReady: false });
         }
     },
 
@@ -104,24 +128,49 @@ export const useAuthStore = create<AuthState>((set) => ({
     // (onboarding) flow can be retested without reinstalling the app.
     resetOnboarding: async () => {
         await AsyncStorage.multiRemove([ONBOARDING_KEY, AUTH_KEY, REFRESH_TOKEN_KEY]);
-        set({ onboardingComplete: false, hasLoggedInBefore: false, authed: false, authUserId: null });
+        set({ onboardingComplete: false, hasLoggedInBefore: false, authed: false, authUserId: null, sessionReady: false });
     },
 
-    refreshSession: async () => {
-        const storedRefreshToken = await AsyncStorage.getItem(REFRESH_TOKEN_KEY);
-        if (!storedRefreshToken) return false;
+    refreshSession: () => {
+        if (!refreshInFlight) {
+            refreshInFlight = (async () => {
+                const storedRefreshToken = await AsyncStorage.getItem(REFRESH_TOKEN_KEY);
+                if (!storedRefreshToken) {
+                    // Signed in with no way to renew (e.g. storage cleared) —
+                    // the session is unusable, so end it instead of leaving
+                    // the app "authenticated" with a dead token. After a
+                    // logout authed is already false and this is a no-op.
+                    if (get().authed) {
+                        await AsyncStorage.multiRemove([AUTH_KEY, REFRESH_TOKEN_KEY]);
+                        syncAuthAccessToken(null);
+                        set({ authed: false, authUserId: null, sessionReady: false });
+                    }
+                    return false;
+                }
 
-        const { data, error } = await refreshSessionAndSyncAccessToken(storedRefreshToken);
-        if (error || !data?.user?.id) {
-            await AsyncStorage.multiRemove([AUTH_KEY, REFRESH_TOKEN_KEY]);
-            set({ authed: false, authUserId: null });
-            return false;
-        }
+                const { data, error } = await refreshSessionAndSyncAccessToken(storedRefreshToken);
+                if (error || !data?.user?.id) {
+                    // Only a server rejection (token revoked/expired) ends the
+                    // session. A network failure keeps it so the user can retry.
+                    const status = (error as { statusCode?: number } | null)?.statusCode;
+                    if (status === 400 || status === 401 || status === 403) {
+                        await AsyncStorage.multiRemove([AUTH_KEY, REFRESH_TOKEN_KEY]);
+                        syncAuthAccessToken(null);
+                        sessionRejected = true;
+                        set({ authed: false, authUserId: null, sessionReady: false });
+                    }
+                    return false;
+                }
 
-        if (data.refreshToken) {
-            await AsyncStorage.setItem(REFRESH_TOKEN_KEY, data.refreshToken);
+                if (data.refreshToken) {
+                    await AsyncStorage.setItem(REFRESH_TOKEN_KEY, data.refreshToken);
+                }
+                set({ authed: true, authUserId: data.user.id });
+                return true;
+            })().finally(() => {
+                refreshInFlight = null;
+            });
         }
-        set({ authed: true, authUserId: data.user.id });
-        return true;
+        return refreshInFlight;
     },
 }));

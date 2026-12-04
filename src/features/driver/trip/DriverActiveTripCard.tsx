@@ -1,7 +1,7 @@
 import { NavigationSpeedWidget } from '../components';
 import { RideActionSlider } from '@/components/ui';
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Animated, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -43,7 +43,7 @@ export function DriverActiveTripCard({
 }: DriverActiveTripCardProps) {
     const [isExpanded, setIsExpanded] = useState(false);
     const insets = useSafeAreaInsets();
-    const overlayAnim = useRef(new Animated.Value(CARD_COLLAPSED_HEIGHT + 16)).current;
+    const [overlayAnim] = useState(() => new Animated.Value(CARD_COLLAPSED_HEIGHT + 16));
 
     useEffect(() => {
         Animated.spring(overlayAnim, {

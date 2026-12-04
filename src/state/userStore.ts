@@ -1,4 +1,5 @@
-import { fetchCustomerAccount, fetchDriverAccount } from '@/services/accounts';
+import { useAuthStore } from '@/state/authStore';
+import { lookupCustomerAccount, lookupDriverAccount } from '@/services/accounts';
 import type {
     CustomerAccount,
     DriverAccount,
@@ -136,13 +137,14 @@ export const useUserStore = create<UserState>((set) => ({
   // is always reset in `finally` so the UI cannot remain stuck loading.
   loadAccounts: async () => {
     set({ accountsLoading: true });
+    const authId = useAuthStore.getState().authUserId;
 
     type Settled<T> = PromiseSettledResult<T>;
 
     try {
       const [custRes, driverRes, roleRes] = await Promise.allSettled([
-        fetchCustomerAccount(),
-        fetchDriverAccount(),
+        lookupCustomerAccount(),
+        lookupDriverAccount(),
         AsyncStorage.getItem(ACTIVE_ROLE_KEY),
       ]) as [Settled<CustomerAccount | null>, Settled<DriverAccount | null>, Settled<string | null>];
 
@@ -151,6 +153,12 @@ export const useUserStore = create<UserState>((set) => ({
       let storedRole: string | null = null;
       let firstError: unknown = null;
       let errorKind: AccountsLoadError['kind'] = 'other';
+
+      // A lookup that FAILED says nothing about whether the row exists, so a
+      // failed lookup keeps whatever is already in state (below) instead of
+      // being written as "no account". Only a fulfilled null means "none".
+      const customerFailed = custRes.status === 'rejected';
+      const driverFailed = driverRes.status === 'rejected';
 
       if (custRes.status === 'fulfilled') {
         customerAccount = custRes.value;
@@ -166,17 +174,22 @@ export const useUserStore = create<UserState>((set) => ({
       else firstError = firstError ?? roleRes.reason;
 
       // Apply any successful fetches to state so the app can use partial data.
-      set((state) => ({
-        customerAccount,
-        driverAccount,
+      set((state) => {
+        // Keep previous data only if it belongs to the signed-in user.
+        const kept = <T extends { authId: string }>(acc: T | null): T | null =>
+          acc && acc.authId === authId ? acc : null;
+        const effectiveDriver = driverFailed ? kept(state.driverAccount) : driverAccount;
+        return {
+        customerAccount: customerFailed ? kept(state.customerAccount) : customerAccount,
+        driverAccount: effectiveDriver,
         // role calculation preserves the previous behaviour when rows exist
         // and falls back to passenger otherwise.
         role:
           state.role === 'driver'
-            ? driverAccount?.accountStatus === 'approved'
+            ? effectiveDriver?.accountStatus === 'approved'
               ? 'driver'
               : 'passenger'
-            : storedRole === 'driver' && driverAccount?.accountStatus === 'approved'
+            : storedRole === 'driver' && effectiveDriver?.accountStatus === 'approved'
             ? 'driver'
             : 'passenger',
         profile: customerAccount
@@ -190,7 +203,8 @@ export const useUserStore = create<UserState>((set) => ({
               avatar: customerAccount.profilePhotoUrl ?? undefined,
             }
           : state.profile,
-      }));
+        };
+      });
 
       // If any of the underlying operations failed, surface a typed error so
       // callers can handle the condition and avoid leaving the app in a

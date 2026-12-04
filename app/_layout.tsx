@@ -1,15 +1,16 @@
+import '@/lib/polyfills'; // must stay first: TextEncoder/TextDecoder before any fetch
 import { FareReceiptModal } from '@/features/customer/trip';
 import { insforge } from '@/lib/insforge';
-import '@/lib/polyfills';
 import { NavigationProvider } from '@/navigation/NavigationEngine/providers/NavigationProvider';
 import { useAuthStore } from '@/state/authStore';
 import { AccountsLoadError, useUserStore } from '@/state/userStore';
-import { router, Stack } from 'expo-router';
+import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Text, View } from 'react-native';
+import { Button } from '@/components/ui/Button';
+import { ActivityIndicator, Alert, Platform, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import '../global.css';
@@ -20,6 +21,8 @@ SplashScreen.preventAutoHideAsync();
 // below is measured from app start, not from RootLayout's first render.
 const splashStartTime = Date.now();
 const MIN_SPLASH_MS = 2500;
+// Automatic account-check retries (2s, 4s, 8s, 15s) before waiting for "Try again".
+const MAX_AUTO_RETRIES = 4;
 
 export default function RootLayout() {
   const hydrated = useAuthStore((state) => state.hydrated);
@@ -27,6 +30,8 @@ export default function RootLayout() {
   const authed = useAuthStore((state) => state.authed);
   const hydrate = useAuthStore((state) => state.hydrate);
   const setAuthed = useAuthStore((state) => state.setAuthed);
+  const sessionReady = useAuthStore((state) => state.sessionReady);
+  const setSessionReady = useAuthStore((state) => state.setSessionReady);
 
   // A restored/valid session only proves the refresh token is still good —
   // it says nothing about whether the customers row behind it still exists
@@ -35,6 +40,8 @@ export default function RootLayout() {
   // being signed back out.
   const [sessionCheck, setSessionCheck] = useState<'idle' | 'checking' | 'ok' | 'retry'>('idle');
   const [retryingAccountLoad, setRetryingAccountLoad] = useState(false);
+  const [checkNonce, setCheckNonce] = useState(0);
+  const autoRetryCount = useRef(0);
 
   useEffect(() => {
     if (Platform.OS === 'android') {
@@ -50,12 +57,23 @@ export default function RootLayout() {
     if (!hydrated || !authed) {
       setSessionCheck('idle');
       setRetryingAccountLoad(false);
+      setCheckNonce(0);
+      autoRetryCount.current = 0;
       return;
     }
 
     let cancelled = false;
-    setSessionCheck('checking');
-    setRetryingAccountLoad(false);
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    // First pass shows the plain spinner; later passes (auto or manual retry)
+    // keep the 'retry' state and just flag that an attempt is running.
+    if (checkNonce === 0) setSessionCheck('checking');
+    else setRetryingAccountLoad(true);
+
+    const signOutLocally = async () => {
+      await insforge.auth.signOut();
+      insforge.setAccessToken(null);
+      await setAuthed(false);
+    };
 
     (async () => {
       // Also re-fetches the drivers row and demotes role 'driver' -> 'passenger'
@@ -63,23 +81,36 @@ export default function RootLayout() {
       try {
         await useUserStore.getState().loadAccounts();
       } catch (err) {
-        // A typed AccountsLoadError indicates one of the underlying fetches
-        // or AsyncStorage reads failed. Transition sessionCheck out of
-        // 'checking' so startup doesn't remain on the loading screen.
+        if (cancelled) return;
         if (err instanceof AccountsLoadError) {
-          if (!cancelled) {
-            if (err.kind === 'customer-account') {
-              setSessionCheck('retry');
-            } else {
-              setSessionCheck('ok');
+          if (err.kind === 'customer-account') {
+            // The customer lookup FAILED (network, server error or an auth
+            // rejection) — that says nothing about whether the account
+            // exists, so the session is kept. Expired sessions are handled
+            // by the shared refresh (lib/authFetch.ts), which signs the user
+            // out itself when the refresh token is rejected; that flips
+            // `authed` and re-runs this effect. Otherwise retry with backoff
+            // (a few automatic tries, then the user's "Try again" button).
+            setRetryingAccountLoad(false);
+            setSessionCheck('retry');
+            if (autoRetryCount.current < MAX_AUTO_RETRIES) {
+              const delay = Math.min(2000 * 2 ** autoRetryCount.current, 15000);
+              autoRetryCount.current += 1;
+              retryTimer = setTimeout(() => setCheckNonce((n) => n + 1), delay);
             }
+          } else {
+            // Only the driver lookup failed: keep the previous driver data
+            // (see loadAccounts) and let the customer in.
+            setRetryingAccountLoad(false);
+            setSessionCheck('ok');
           }
           return;
         }
         // Unknown errors fall through so they can be observed during
         // development — but still ensure the startup doesn't hang.
         console.error(err);
-        if (!cancelled) setSessionCheck('ok');
+        setRetryingAccountLoad(false);
+        setSessionCheck('ok');
         return;
       }
 
@@ -88,80 +119,44 @@ export default function RootLayout() {
       const { customerAccount } = useUserStore.getState();
 
       if (!customerAccount) {
-        // No customers row for this auth_id — the account was deleted.
-        await insforge.auth.signOut();
-        insforge.setAccessToken(null);
-        await setAuthed(false);
+        // The customer lookup SUCCEEDED and returned no row for this auth_id —
+        // the account was genuinely deleted.
+        await signOutLocally();
         return;
       }
 
       if (customerAccount.accountStatus === 'suspended' || customerAccount.accountStatus === 'deleted') {
-        await insforge.auth.signOut();
-        insforge.setAccessToken(null);
-        await setAuthed(false);
+        await signOutLocally();
         if (!cancelled) {
           Alert.alert('Account Suspended', 'Your account has been suspended. Contact support.');
         }
         return;
       }
 
-      if (!cancelled) setSessionCheck('ok');
+      autoRetryCount.current = 0;
+      setRetryingAccountLoad(false);
+      setSessionCheck('ok');
     })();
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [hydrated, authed, setAuthed]);
+  }, [hydrated, authed, checkNonce, setAuthed]);
 
+  const handleManualRetry = () => {
+    autoRetryCount.current = 0;
+    setCheckNonce((n) => n + 1);
+  };
+
+  // Mirror the local check result into the store so the route guards below
+  // and app/index.tsx (the single post-login redirect owner) can read it.
   useEffect(() => {
-    if (sessionCheck !== 'retry' || !hydrated || !authed) return;
+    setSessionReady(sessionCheck === 'ok');
+  }, [sessionCheck, setSessionReady]);
 
-    let cancelled = false;
-    setRetryingAccountLoad(true);
-
-    (async () => {
-      try {
-        await useUserStore.getState().loadAccounts();
-      } catch (err) {
-        if (!cancelled) {
-          if (err instanceof AccountsLoadError && err.kind === 'customer-account') {
-            setSessionCheck('retry');
-          } else {
-            setSessionCheck('ok');
-          }
-        }
-        return;
-      }
-
-      if (cancelled) return;
-
-      const { customerAccount } = useUserStore.getState();
-      if (!customerAccount) {
-        await insforge.auth.signOut();
-        insforge.setAccessToken(null);
-        await setAuthed(false);
-        return;
-      }
-
-      if (customerAccount.accountStatus === 'suspended' || customerAccount.accountStatus === 'deleted') {
-        await insforge.auth.signOut();
-        insforge.setAccessToken(null);
-        await setAuthed(false);
-        return;
-      }
-
-      if (!cancelled) {
-        setRetryingAccountLoad(false);
-        setSessionCheck('ok');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [hydrated, authed, sessionCheck, setAuthed]);
-
-  const appReady = hydrated && (!authed || sessionCheck === 'ok');
+  // Account details are loaded and verified (or there is no session at all).
+  const appReady = hydrated && (!authed || sessionReady);
 
   // Keeps the native splash on screen for at least MIN_SPLASH_MS from cold
   // launch, once startup (session check, AsyncStorage hydration) finishes.
@@ -186,91 +181,93 @@ export default function RootLayout() {
     })();
   }, [appReady]);
 
-  // Every fresh launch of an already-logged-in session must land on a fixed
-  // screen, not wherever navigation history last left off (e.g. the tabs'
-  // Home screen) — this fires once per app start, right as the protected
-  // stack becomes reachable, and never again this session. Customers land
-  // on the 'Where to?' discover screen; a restored driver session (see
-  // userStore.loadAccounts) lands directly on the driver tabs instead.
-    const hasLandedOnLaunch = useRef(false);
-    useEffect(() => {
-        if (!appReady || !authed || hasLandedOnLaunch.current) return;
-        hasLandedOnLaunch.current = true;
-        const { role, driverAccount } = useUserStore.getState();
-        const canAccessDriverMode = role === 'driver' && driverAccount?.accountStatus === 'approved';
-        router.replace(canAccessDriverMode ? '/(driver)/(tabs)' : '/(customer)/discover');
-    }, [appReady, authed]);
+  // NOTE on navigation ownership: this layout never calls router.replace.
+  // The <Stack> stays mounted for the whole session (unmounting it while the
+  // session check ran is what produced the "Maximum update depth" loop), and
+  // app/index.tsx is the only place that decides where an authenticated or
+  // unauthenticated user lands — see that file.
+  const showSessionOverlay = hydrated && authed && !sessionReady;
 
-    return (
-        <GestureHandlerRootView style={{ flex: 1 }}>
-            <NavigationProvider>
-            <SafeAreaProvider>
-                <StatusBar style="dark" />
-                {!appReady ? (
-                    <View className="flex-1 items-center justify-center bg-background">
-                        {sessionCheck === 'retry' || retryingAccountLoad ? (
-                            <View className="items-center px-6">
-                                <ActivityIndicator size="large" color="#FE5035" />
-                                <Text className="text-primary mt-4 text-center">
-                                    We’re reconnecting your account details. Please wait a moment.
-                                </Text>
-                            </View>
-                        ) : (
-                            <ActivityIndicator size="large" color="#FE5035" />
-                        )}
-                    </View>
-                ) : (
-                    <Stack
-                        screenOptions={{
-                            headerShown: false,
-                            contentStyle: { backgroundColor: '#E7F1F9' },
-                        }}
-                    >
-                        {/* Rule 1: no AUTH_KEY yet — always show onboarding first */}
-                        <Stack.Protected guard={!hasLoggedInBefore}>
-                            <Stack.Screen name="(auth)/welcome" options={{ headerShown: false }} />
-                        </Stack.Protected>
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <NavigationProvider>
+        <SafeAreaProvider>
+          <StatusBar style="dark" />
+          {hydrated ? (
+            <Stack
+              screenOptions={{
+                headerShown: false,
+                contentStyle: { backgroundColor: '#E7F1F9' },
+              }}
+            >
+              {/* Rule 1: no AUTH_KEY yet — always show onboarding first */}
+              <Stack.Protected guard={!hasLoggedInBefore}>
+                <Stack.Screen name="(auth)/welcome" options={{ headerShown: false }} />
+              </Stack.Protected>
 
-                        {/* Rule 2 + normal login/signup/otp flow — reachable whenever the
-                                current session hasn't authenticated yet, whether that's a
-                                brand-new user coming from onboarding or a returning user
-                                (AUTH_KEY exists) landing straight here, skipping onboarding */}
-                        <Stack.Protected guard={!authed}>
-                            <Stack.Screen name="(auth)/auth" options={{ headerShown: false }} />
-                            <Stack.Screen name="(auth)/signup" options={{ headerShown: false }} />
-                            <Stack.Screen name="(auth)/otp" options={{ headerShown: false }} />
-                            <Stack.Screen name="(auth)/forgot-password" options={{ headerShown: false }} />
-                        </Stack.Protected>
+              {/* Rule 2 + normal login/signup/otp flow — reachable whenever the
+                  current session hasn't authenticated yet, whether that's a
+                  brand-new user coming from onboarding or a returning user
+                  (AUTH_KEY exists) landing straight here, skipping onboarding */}
+              <Stack.Protected guard={!authed}>
+                <Stack.Screen name="(auth)/auth" options={{ headerShown: false }} />
+                <Stack.Screen name="(auth)/signup" options={{ headerShown: false }} />
+                <Stack.Screen name="(auth)/otp" options={{ headerShown: false }} />
+                <Stack.Screen name="(auth)/forgot-password" options={{ headerShown: false }} />
+              </Stack.Protected>
 
-                        {/* Main app — only once OTP has been verified this session. */}
-                        <Stack.Protected guard={authed}>
-                            <Stack.Screen name="(customer)" options={{ headerShown: false }} />
-                            <Stack.Screen name="(driver)" options={{ headerShown: false }} />
-              <Stack.Screen
-                name="rating/driver"
-                options={{
-                  headerShown: false,
-                  gestureEnabled: false,
-                }}
-              />
+              {/* Main app — only once signed in AND the account check passed. */}
+              <Stack.Protected guard={authed && sessionReady}>
+                <Stack.Screen name="(customer)" options={{ headerShown: false }} />
+                <Stack.Screen name="(driver)" options={{ headerShown: false }} />
+                <Stack.Screen
+                  name="rating/driver"
+                  options={{
+                    headerShown: false,
+                    gestureEnabled: false,
+                  }}
+                />
 
-              <Stack.Screen
-                name="chat/[id]"
-                options={{
-                  presentation: 'card',
-                  headerShown: true,
-                  headerTitle: 'Chat',
-                  headerTintColor: '#26344F',
-                  headerStyle: { backgroundColor: '#E7F1F9' },
-                }}
-              />
-            </Stack.Protected>
-          </Stack>
-        )}
-        {appReady && authed && <FareReceiptModal />}
-      </SafeAreaProvider>
+                <Stack.Screen
+                  name="chat/[id]"
+                  options={{
+                    presentation: 'card',
+                    headerShown: true,
+                    headerTitle: 'Chat',
+                    headerTintColor: '#26344F',
+                    headerStyle: { backgroundColor: '#E7F1F9' },
+                  }}
+                />
+              </Stack.Protected>
+            </Stack>
+          ) : (
+            <View className="flex-1 items-center justify-center bg-background" />
+          )}
+
+          {/* Covers the (unguarded, empty) index route while the account
+              check runs, so a deleted/suspended account never flashes the app. */}
+          {showSessionOverlay && (
+            <View
+              pointerEvents="auto"
+              className="items-center justify-center bg-background"
+              style={StyleSheet.absoluteFill}
+            >
+              <ActivityIndicator size="large" color="#FE5035" />
+              {(sessionCheck === 'retry' || retryingAccountLoad) && (
+                <Text className="text-primary mt-4 px-6 text-center">
+                  We’re reconnecting your account details. Please wait a moment.
+                </Text>
+              )}
+              {sessionCheck === 'retry' && !retryingAccountLoad && (
+                <View className="mt-4 px-6">
+                  <Button onPress={handleManualRetry}>Try again</Button>
+                </View>
+              )}
+            </View>
+          )}
+          {appReady && authed && <FareReceiptModal />}
+        </SafeAreaProvider>
       </NavigationProvider>
     </GestureHandlerRootView>
   );
 }
-

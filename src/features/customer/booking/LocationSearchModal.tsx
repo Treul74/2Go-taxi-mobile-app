@@ -16,6 +16,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  type TextInputInstance,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -69,7 +70,7 @@ export function LocationSearchModal({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [suggestionSubtext, setSuggestionSubtext] = useState<Record<string, string>>({});
   const [contextDistrict, setContextDistrict] = useState<string | null>(userLocation?.district ?? null);
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<TextInputInstance>(null);
 
   // Auto-focus input when modal opens
   useEffect(() => {
@@ -247,7 +248,7 @@ export function LocationSearchModal({
       onRequestClose={onClose}
     >
       <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <StatusBar barStyle="dark-content" />
 
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}

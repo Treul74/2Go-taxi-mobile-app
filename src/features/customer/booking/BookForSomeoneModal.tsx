@@ -1,6 +1,6 @@
 import { Button, Input } from '@/components/ui';
 import { Ionicons } from '@expo/vector-icons';
-import * as Contacts from 'expo-contacts';
+import { Contact, ContactField, requestPermissionsAsync } from 'expo-contacts';
 import React, { useEffect, useState } from 'react';
 import {
     ActivityIndicator,
@@ -11,6 +11,14 @@ import {
     View
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+interface PhoneContact {
+    id: string;
+    name: string;
+    phone: string;
+}
+
+const CONTACT_FIELDS = [ContactField.FULL_NAME, ContactField.PHONES] as const;
 
 interface BookForSomeoneModalProps {
     visible: boolean;
@@ -25,8 +33,8 @@ export function BookForSomeoneModal({
     onConfirm,
     initialValue
 }: BookForSomeoneModalProps) {
-    const [contacts, setContacts] = useState<any[]>([]);
-    const [filteredContacts, setFilteredContacts] = useState<any[]>([]);
+    const [contacts, setContacts] = useState<PhoneContact[]>([]);
+    const [filteredContacts, setFilteredContacts] = useState<PhoneContact[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
     const [loading, setLoading] = useState(true);
     const [selectedContact, setSelectedContact] = useState<{ id?: string; name: string; phone: string } | null>(
@@ -40,24 +48,27 @@ export function BookForSomeoneModal({
         }
     }, [visible]);
 
-    const loadContacts = async () => {
+    async function loadContacts() {
         setLoading(true);
         try {
-            const { status } = await Contacts.requestPermissionsAsync();
+            const { status } = await requestPermissionsAsync();
             setPermissionStatus(status);
 
             if (status === 'granted') {
-                const { data } = await Contacts.getContactsAsync({
-                    fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
-                });
+                const details = await Contact.getAllDetails(CONTACT_FIELDS);
 
-                if (data.length > 0) {
-                    const sortedData = data
-                        .filter(c => c.name && c.phoneNumbers && c.phoneNumbers.length > 0)
-                        .sort((a, b) => a.name.localeCompare(b.name));
-                    setContacts(sortedData);
-                    setFilteredContacts(sortedData);
+                const phoneContacts: PhoneContact[] = [];
+                for (const c of details) {
+                    const name = c.fullName?.trim();
+                    const phone = c.phones?.find(p => p.number)?.number;
+                    if (name && phone) {
+                        phoneContacts.push({ id: c.id, name, phone });
+                    }
                 }
+                phoneContacts.sort((a, b) => a.name.localeCompare(b.name));
+
+                setContacts(phoneContacts);
+                setFilteredContacts(phoneContacts);
             }
         } catch (error) {
             console.error('Error loading contacts:', error);
@@ -74,22 +85,14 @@ export function BookForSomeoneModal({
             const query = text.toLowerCase();
             const filtered = contacts.filter(contact =>
                 contact.name.toLowerCase().includes(query) ||
-                contact.phoneNumbers?.some((pn: any) => pn.number?.includes(query))
+                contact.phone.includes(query)
             );
             setFilteredContacts(filtered);
         }
     };
 
-    const handleSelectContact = (contact: any) => {
-        if (!contact.phoneNumbers || contact.phoneNumbers.length === 0) return;
-
-        // Use the first phone number available
-        const phoneNumber = contact.phoneNumbers[0].number || '';
-        setSelectedContact({
-            id: contact.id,
-            name: contact.name,
-            phone: phoneNumber
-        });
+    const handleSelectContact = (contact: PhoneContact) => {
+        setSelectedContact(contact);
     };
 
     const handleConfirm = () => {
@@ -163,14 +166,13 @@ export function BookForSomeoneModal({
                         ) : (
                             <FlatList
                                 data={filteredContacts}
-                                keyExtractor={(item) => (item as any).id || Math.random().toString()}
-                                renderItem={({ item }) => {
-                                    const contact = item as any;
+                                keyExtractor={(item) => item.id}
+                                renderItem={({ item: contact }) => {
                                     const isSelected = selectedContact?.id === contact.id;
 
                                     return (
                                         <Pressable
-                                            onPress={() => handleSelectContact(item)}
+                                            onPress={() => handleSelectContact(contact)}
                                             className={`flex-row items-center px-6 py-4 border-b border-gray-50 ${isSelected ? 'bg-primary/5' : ''}`}
                                         >
                                             <View className={`w-12 h-12 rounded-full items-center justify-center ${isSelected ? 'bg-primary' : 'bg-gray-100'}`}>
@@ -182,11 +184,9 @@ export function BookForSomeoneModal({
                                                 <Text className="text-primary font-semibold text-base">
                                                     {contact.name}
                                                 </Text>
-                                                {contact.phoneNumbers && contact.phoneNumbers.length > 0 && (
-                                                    <Text className="text-secondary text-sm">
-                                                        {contact.phoneNumbers[0].number}
-                                                    </Text>
-                                                )}
+                                                <Text className="text-secondary text-sm">
+                                                    {contact.phone}
+                                                </Text>
                                             </View>
                                             {isSelected && (
                                                 <Ionicons name="checkmark-circle" size={24} color="#FE5035" />

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { View, Text, ScrollView, StatusBar, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -27,7 +28,9 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
     driverAccount,
     loadAccounts,
     accountsLoading,
-  } = useUserStore();
+  } = useUserStore(
+    useShallow((s) => ({ profile: s.profile, role: s.role, setRole: s.setRole, savedAddresses: s.savedAddresses, removeSavedAddress: s.removeSavedAddress, driverAccount: s.driverAccount, loadAccounts: s.loadAccounts, accountsLoading: s.accountsLoading })),
+  );
   const setAuthed = useAuthStore((state) => state.setAuthed);
   const resetOnboarding = useAuthStore((state) => state.resetOnboarding);
 
@@ -241,7 +244,7 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
   
   return (
     <View className="flex-1 bg-background">
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
       
       <SafeAreaView className="flex-1" edges={['top']}>
         {/* Header */}

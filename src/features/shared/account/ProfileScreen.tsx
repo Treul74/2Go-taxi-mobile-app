@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { View, Text, ScrollView, StatusBar, Image, Pressable, Alert, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -13,7 +14,9 @@ import { useUserStore } from '@/state';
  * Allows users to view and edit their profile information
  */
 export default function ProfileScreen() {
-  const { profile, updateProfile, applySharedProfilePhoto } = useUserStore();
+  const { profile, updateProfile, applySharedProfilePhoto } = useUserStore(
+    useShallow((s) => ({ profile: s.profile, updateProfile: s.updateProfile, applySharedProfilePhoto: s.applySharedProfilePhoto })),
+  );
 
   const [firstName, setFirstName] = useState(profile.firstName);
   const [lastName, setLastName] = useState(profile.lastName);
@@ -68,7 +71,7 @@ export default function ProfileScreen() {
   
   return (
     <View className="flex-1 bg-background">
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
       
       <SafeAreaView className="flex-1" edges={['top']}>
         {/* Header */}

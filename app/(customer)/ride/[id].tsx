@@ -75,7 +75,7 @@ export default function RideSummaryScreen() {
   
   return (
     <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
       
       <ScrollView 
         className="flex-1"

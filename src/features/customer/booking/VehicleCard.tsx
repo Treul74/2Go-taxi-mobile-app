@@ -1,4 +1,5 @@
 import { SkeletonBox } from '@/components/ui';
+import { vehicleIcons } from '@/constants/vehicleIcons';
 import { useRideStore } from '@/state';
 import type { VehicleType } from '@/types';
 import type { VehicleOption } from '@/features/customer/types';
@@ -18,16 +19,6 @@ interface VehicleCardProps {
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
-// Vehicle icon mapping. Exported for reuse as rideStore's temporary
-// fallback when a vehicle_classes_public row has no icon_svg_url yet.
-export const vehicleIcons: Record<VehicleType, keyof typeof Ionicons.glyphMap> = {
-  economy: 'car-outline',
-  comfort: 'car-sport-outline',
-  bike: 'bicycle-outline',
-  tricycle: 'navigate-outline',
-  truck: 'bus-outline',
-};
 
 /**
  * Vehicle selection card for the ride planner carousel
@@ -55,11 +46,11 @@ export function VehicleCard({ vehicle, selected, onSelect }: VehicleCardProps) {
   }));
 
   const handlePressIn = () => {
-    scale.value = withSpring(0.95, { damping: 15, stiffness: 400 });
+    scale.set(withSpring(0.95, { damping: 15, stiffness: 400 }));
   };
 
   const handlePressOut = () => {
-    scale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    scale.set(withSpring(1, { damping: 15, stiffness: 400 }));
   };
 
   return (

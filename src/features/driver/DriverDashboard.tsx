@@ -1,4 +1,5 @@
 import { NavigationMap } from '@/components/navigation';
+import { useShallow } from 'zustand/react/shallow';
 import { Card, IconButton, SkeletonBox } from '@/components/ui';
 import { recenterOnLocation } from '@/navigation/NavigationEngine/CameraController';
 import * as GPSManager from '@/navigation/NavigationEngine/GPSManager';
@@ -31,7 +32,9 @@ export function DriverDashboard() {
     acceptRequest,
     declineRequest,
     updateLocation,
-  } = useDriverStore();
+  } = useDriverStore(
+    useShallow((s) => ({ isOnline: s.isOnline, goOnline: s.goOnline, goOffline: s.goOffline, stats: s.stats, incomingRequests: s.incomingRequests, isRequestsLoading: s.isRequestsLoading, acceptRequest: s.acceptRequest, declineRequest: s.declineRequest, updateLocation: s.updateLocation })),
+  );
   const navigation = useNavigation();
 
   // Engine-owned — read from NavigationStore, not mirrored into local state
@@ -163,7 +166,7 @@ export function DriverDashboard() {
 
   return (
     <View className="flex-1 bg-background">
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
 
       {/* Full-screen map — the engine (CameraController, driven by
           NavigationStore) owns every marker/camera decision this base
@@ -199,7 +202,7 @@ export function DriverDashboard() {
               <View className="w-16 h-16 rounded-full bg-gray-100 items-center justify-center mb-4">
                 <Ionicons name="moon-outline" size={32} color="#9CA3AF" />
               </View>
-              <Text className="text-xl font-bold text-primary mb-2">You're Offline</Text>
+              <Text className="text-xl font-bold text-primary mb-2">You&apos;re Offline</Text>
               <Text className="text-sm text-gray-500 text-center leading-relaxed">
                 Toggle online to start receiving ride requests.
               </Text>

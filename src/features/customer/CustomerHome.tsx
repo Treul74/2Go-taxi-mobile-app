@@ -1,3 +1,5 @@
+import { useNow } from '@/hooks/useNow';
+import { useShallow } from 'zustand/react/shallow';
 import type { MapVehicle, VehicleMarkerVariant } from '@/components/map';
 import { Map, ProvinceLabel } from '@/components/map';
 import { getNearbyHexes } from '@/core/spatialEngine';
@@ -6,7 +8,7 @@ import { BackButton, IconButton } from '@/components/ui';
 import { colors } from '@/constants/theme';
 import { useSnappedLocation } from '@/hooks/useSnappedLocation';
 import { calculateDistanceMeters } from '@/lib/distance';
-import { attachMap, detachMap, recenterOnLocation, setChrome, setViewportSize } from '@/navigation/NavigationEngine/CameraController';
+import { attachMap, recenterOnLocation, setChrome, setViewportSize } from '@/navigation/NavigationEngine/CameraController';
 import * as GPSManager from '@/navigation/NavigationEngine/GPSManager';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
 import { useNavigationMode } from '@/navigation/NavigationEngine/NavigationHooks';
@@ -17,9 +19,8 @@ import { findNearbyDrivers } from '@/features/customer/services/discoveryEngine'
 import { useRideStore, useSettingsStore } from '@/state';
 import type { Location as GeoLocation } from '@/types';
 import type { CancellationReason } from '@/features/customer/types';
-import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import {
@@ -143,9 +144,13 @@ export function CustomerHome() {
     setStatus,
     checkServiceAreaAvailable,
     fetchVehicleOptions,
-  } = useRideStore();
+  } = useRideStore(
+    useShallow((s) => ({ status: s.status, activeTrip: s.activeTrip, pickup: s.pickup, destination: s.destination, isPickupManual: s.isPickupManual, routeCoordinates: s.routeCoordinates, routeDurationMinutes: s.routeDurationMinutes, customerHex9: s.customerHex9, requestRide: s.requestRide, cancelRide: s.cancelRide, completeRide: s.completeRide, setStatus: s.setStatus, checkServiceAreaAvailable: s.checkServiceAreaAvailable, fetchVehicleOptions: s.fetchVehicleOptions })),
+  );
 
-  const { h3DebugMode, toggleH3DebugMode } = useSettingsStore();
+  const { h3DebugMode, toggleH3DebugMode } = useSettingsStore(
+    useShallow((s) => ({ h3DebugMode: s.h3DebugMode, toggleH3DebugMode: s.toggleH3DebugMode })),
+  );
   const { location: userLocation, province, loading: locationLoading } = useSnappedLocation();
 
   // Navigation Engine — drives PREVIEW/MATCHING mode alongside this screen's
@@ -189,7 +194,7 @@ export function CustomerHome() {
   // detached after a back-navigation round trip.
   useFocusEffect(
     useCallback(() => {
-      attachMap({
+      const detach = attachMap({
         // `options.duration` unwrapped here — see NavigationMap.tsx's
         // identical adapter for why: `Map`'s exposed `animateCamera` takes
         // a bare `duration?: number`, not CameraController's `{ duration }`
@@ -198,7 +203,7 @@ export function CustomerHome() {
           mapRef.current?.animateCamera?.(camera, options.duration);
         },
       });
-      return () => detachMap();
+      return detach;
     }, [])
   );
 
@@ -455,15 +460,16 @@ export function CustomerHome() {
 
   // Formatted arrival time shown on the destination map marker once a route
   // duration is known.
+  const now = useNow();
   const arrivalTime = useMemo(() => {
     if (!destination || !routeDurationMinutes) return null;
-    const arrival = new Date(Date.now() + routeDurationMinutes * 60000);
+    const arrival = new Date(now + routeDurationMinutes * 60000);
     return arrival.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }, [destination, routeDurationMinutes]);
+  }, [destination, routeDurationMinutes, now]);
 
   return (
     <SafeAreaView className="flex-1 bg-background" edges={['top']}>
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
 
       {/* Map base layer - absolutely positioned at z-index 0 */}
       <View style={styles.mapContainer} pointerEvents="box-none" onLayout={handleMapLayout}>
@@ -500,7 +506,7 @@ export function CustomerHome() {
           >
             <Ionicons name="information-circle" size={20} color={colors.primary} />
             <Text className="flex-1 text-primary text-xs leading-4">
-              You're outside our service area, but you can still book a ride for a pickup location within coverage.
+              You&apos;re outside our service area, but you can still book a ride for a pickup location within coverage.
             </Text>
             <Pressable onPress={() => setShowServiceAreaBanner(false)} hitSlop={8}>
               <Ionicons name="close" size={18} color={colors.primary} />
@@ -682,11 +688,11 @@ export function CustomerHome() {
 
 const styles = StyleSheet.create({
   mapContainer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 0,
   },
   overlayContainer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 10,
   },
 });

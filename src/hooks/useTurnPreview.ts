@@ -1,5 +1,5 @@
 import { colors } from '@/constants/theme';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing } from 'react-native';
 
 /** Distance (meters) at which the upcoming turn starts drawing attention. */
@@ -16,7 +16,7 @@ export const TURN_RED_THRESHOLD_METERS = 20;
  * unknown.
  */
 export function useTurnPreviewPulse(distanceMeters: number | null) {
-  const pulseScale = useRef(new Animated.Value(1)).current;
+  const [pulseScale] = useState(() => new Animated.Value(1));
   const loopRef = useRef<Animated.CompositeAnimation | null>(null);
 
   const shouldPulse = distanceMeters !== null && distanceMeters <= TURN_PULSE_TRIGGER_METERS;

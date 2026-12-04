@@ -37,12 +37,12 @@ export function Chip({
   
   const handlePressIn = () => {
     if (onPress) {
-      scale.value = withSpring(0.95, { damping: 15, stiffness: 400 });
+      scale.set(withSpring(0.95, { damping: 15, stiffness: 400 }));
     }
   };
   
   const handlePressOut = () => {
-    scale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    scale.set(withSpring(1, { damping: 15, stiffness: 400 }));
   };
   
   const bgClass = selected ? 'bg-primary' : 'bg-white border border-gray-200';

@@ -1,4 +1,5 @@
 import { NavigationCompass, NavigationControls, NavigationMap } from '@/components/navigation';
+import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, IconButton } from '@/components/ui';
 import { CancellationModal } from '@/features/customer/trip';
 import { formatDisplayAddress } from '@/lib';
@@ -117,7 +118,9 @@ function advanceNavigationMode(
  * writes it.
  */
 export default function CustomerTripScreen() {
-  const { activeTrip, status, cancelRide, fareReceipt } = useRideStore();
+  const { activeTrip, status, cancelRide, fareReceipt } = useRideStore(
+    useShallow((s) => ({ activeTrip: s.activeTrip, status: s.status, cancelRide: s.cancelRide, fareReceipt: s.fareReceipt })),
+  );
   const [showCancellationModal, setShowCancellationModal] = useState(false);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();

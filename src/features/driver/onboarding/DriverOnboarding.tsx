@@ -1,4 +1,5 @@
 import { Button, Card, Chip, Input } from '@/components/ui';
+import { useShallow } from 'zustand/react/shallow';
 import { insforge } from '@/lib/insforge';
 import { createDriverProfile } from '@/services/accounts';
 import { uploadDriverDocument, type DriverDocumentType } from '@/services/uploads';
@@ -43,7 +44,9 @@ export function DriverOnboarding() {
     updateVehicleInfo,
     updateDocuments,
     completeOnboarding,
-  } = useUserStore();
+  } = useUserStore(
+    useShallow((s) => ({ driverOnboarding: s.driverOnboarding, customerAccount: s.customerAccount, driverAccount: s.driverAccount, loadAccounts: s.loadAccounts, setDriverAccount: s.setDriverAccount, setOnboardingStep: s.setOnboardingStep, updatePersonalInfo: s.updatePersonalInfo, updateVehicleInfo: s.updateVehicleInfo, updateDocuments: s.updateDocuments, completeOnboarding: s.completeOnboarding })),
+  );
 
   const [currentStep, setCurrentStep] = useState<OnboardingStep>(driverOnboarding.currentStep);
   const [submitting, setSubmitting] = useState(false);
@@ -353,7 +356,7 @@ export function DriverOnboarding() {
   
   return (
     <View className="flex-1 bg-background">
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
       
       {/* Progress indicators with safe area */}
       <SafeAreaView edges={['top']} className="bg-background">

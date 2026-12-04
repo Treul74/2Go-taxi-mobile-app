@@ -10,6 +10,7 @@ import {
     ScrollView,
     Text,
     TextInput,
+    type TextInputInstance,
     View
 } from 'react-native';
 
@@ -28,7 +29,7 @@ export function InstructionsModal({
 }: InstructionsModalProps) {
     const [instructions, setInstructions] = useState(initialValue);
     const [keyboardVisible, setKeyboardVisible] = useState(false);
-    const inputRef = useRef<TextInput>(null);
+    const inputRef = useRef<TextInputInstance>(null);
 
     useEffect(() => {
         if (visible) {

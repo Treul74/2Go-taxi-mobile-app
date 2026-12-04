@@ -17,11 +17,14 @@ import { useDriverWalletStore } from '@/state/driverWalletStore';
 import { useUserStore } from '@/state/userStore';
 import type { VehicleType } from '@/types';
 import type { DriverStats, IncomingRequest, TripCompletionInput, TripSummary } from '@/features/driver/types';
+import { AppState, type NativeEventSubscription } from 'react-native';
 import { create } from 'zustand';
 
 // Intervals outside of store to avoid type issues with Node vs Browser types
 let expiryInterval: ReturnType<typeof setInterval> | null = null;
 let pollInterval: ReturnType<typeof setInterval> | null = null;
+let appStateSubscription: NativeEventSubscription | null = null;
+let isPollingPending = false;
 
 // k-ring radius (in hex cells) around the driver's hex9 that counts as
 // "nearby" for pending-order matching. Matches discoveryEngine.findNearbyDrivers'
@@ -32,6 +35,57 @@ const NEARBY_HEX_RING = 6;
 // server mode (see src/lib/insforge.ts), so pending orders are discovered by
 // polling fetchPendingOrders() on this interval instead.
 const PENDING_ORDER_POLL_MS = 8000;
+
+/** An incoming request's pickup distance is only re-published when it moves by at least this much (km) — GPS jitter shouldn't rebuild the list. */
+const REQUEST_DISTANCE_EPSILON_KM = 0.05;
+
+function stopRequestTimers() {
+  if (pollInterval) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
+  if (expiryInterval) {
+    clearInterval(expiryInterval);
+    expiryInterval = null;
+  }
+}
+
+/** Drops expired requests. Writes state only when something actually expired, so the 1s tick doesn't wake subscribers. */
+function expireRequests() {
+  useDriverStore.setState((state) => {
+    if (state.incomingRequests.length === 0) return state;
+    const now = new Date();
+    const live = state.incomingRequests.filter((r) => r.expiresAt > now);
+    return live.length === state.incomingRequests.length ? state : { incomingRequests: live };
+  });
+}
+
+function startRequestTimers() {
+  stopRequestTimers();
+  pollInterval = setInterval(() => {
+    void useDriverStore.getState().pollPendingOrders();
+  }, PENDING_ORDER_POLL_MS);
+  expiryInterval = setInterval(expireRequests, 1000);
+}
+
+/** Pauses the poll/expiry timers while the app is backgrounded and resumes (with an immediate poll) on return. Only watches while the driver is online. */
+function watchAppState() {
+  if (appStateSubscription) return;
+  appStateSubscription = AppState.addEventListener('change', (next) => {
+    if (!useDriverStore.getState().isOnline) return;
+    if (next === 'active') {
+      startRequestTimers();
+      void useDriverStore.getState().pollPendingOrders();
+    } else {
+      stopRequestTimers();
+    }
+  });
+}
+
+function stopWatchingAppState() {
+  appStateSubscription?.remove();
+  appStateSubscription = null;
+}
 
 interface DriverState {
   // Online status
@@ -197,18 +251,8 @@ export const useDriverStore = create<DriverState>((set, get) => ({
       isRequestsLoading: false,
     });
 
-    if (pollInterval) clearInterval(pollInterval);
-    pollInterval = setInterval(() => {
-      get().pollPendingOrders();
-    }, PENDING_ORDER_POLL_MS);
-
-    if (expiryInterval) clearInterval(expiryInterval);
-    expiryInterval = setInterval(() => {
-      const now = new Date();
-      set((state) => ({
-        incomingRequests: state.incomingRequests.filter((r) => r.expiresAt > now),
-      }));
-    }, 1000);
+    startRequestTimers();
+    watchAppState();
 
     return true;
   },
@@ -224,14 +268,8 @@ export const useDriverStore = create<DriverState>((set, get) => ({
         return false;
       }
 
-      if (pollInterval) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-      }
-      if (expiryInterval) {
-        clearInterval(expiryInterval);
-        expiryInterval = null;
-      }
+      stopRequestTimers();
+      stopWatchingAppState();
       set({ isOnline: false, vehicleType: null, incomingRequests: [], isRequestsLoading: false });
 
       return true;
@@ -245,18 +283,30 @@ export const useDriverStore = create<DriverState>((set, get) => ({
   // Update driver location and calculate hex9. Also keeps incoming requests'
   // pickup distance current as the driver moves.
   updateLocation: (latitude: number, longitude: number) => {
-    const driverHex9 = getHex9(latitude, longitude);
-    const nearbyHexes = getNearbyHexes(driverHex9, NEARBY_HEX_RING);
+    set((state) => {
+      // The hex ring only changes when the driver crosses into a new hex9
+      // cell, so reuse it (same array identity) for every other fix.
+      const driverHex9 = getHex9(latitude, longitude);
+      const hexChanged = driverHex9 !== state.driverHex9;
 
-    set((state) => ({
-      currentLocation: { latitude, longitude },
-      driverHex9,
-      nearbyHexes,
-      incomingRequests: state.incomingRequests.map((r) => ({
-        ...r,
-        distance: calculateDistanceKm(latitude, longitude, r.pickup.latitude, r.pickup.longitude),
-      })),
-    }));
+      // Keep each request object (and the list itself) as-is unless its
+      // pickup distance really moved — avoids rebuilding incomingRequests on
+      // every GPS update.
+      let requestsChanged = false;
+      const incomingRequests = state.incomingRequests.map((r) => {
+        const distance = calculateDistanceKm(latitude, longitude, r.pickup.latitude, r.pickup.longitude);
+        if (Math.abs(distance - r.distance) < REQUEST_DISTANCE_EPSILON_KM) return r;
+        requestsChanged = true;
+        return { ...r, distance };
+      });
+
+      return {
+        currentLocation: { latitude, longitude },
+        driverHex9,
+        nearbyHexes: hexChanged ? getNearbyHexes(driverHex9, NEARBY_HEX_RING) : state.nearbyHexes,
+        ...(requestsChanged ? { incomingRequests } : null),
+      };
+    });
   },
 
   // Stats actions
@@ -269,10 +319,18 @@ export const useDriverStore = create<DriverState>((set, get) => ({
   // are still pending/nearby (so their expiry countdown isn't reset), drops
   // ones no longer available (taken or expired), and adds new ones.
   pollPendingOrders: async () => {
-    const { isOnline, vehicleType, currentLocation, nearbyHexes } = get();
-    if (!isOnline || !vehicleType) return;
+    const { isOnline, vehicleType, currentLocation, nearbyHexes, currentTrip } = get();
+    // No point discovering new requests while offline or already on a trip,
+    // and never overlap two polls if the network is slower than the interval.
+    if (!isOnline || !vehicleType || currentTrip || isPollingPending) return;
 
-    const orders = await fetchPendingOrders(vehicleType);
+    isPollingPending = true;
+    let orders: Awaited<ReturnType<typeof fetchPendingOrders>>;
+    try {
+      orders = await fetchPendingOrders(vehicleType);
+    } finally {
+      isPollingPending = false;
+    }
     const nearbyOrders = orders.filter((o) => isPickupNearby(o.pickup_lat, o.pickup_lng, nearbyHexes));
 
     set((state) => {
@@ -519,14 +577,8 @@ export const useDriverStore = create<DriverState>((set, get) => ({
   },
 
   resetDriver: () => {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-      pollInterval = null;
-    }
-    if (expiryInterval) {
-      clearInterval(expiryInterval);
-      expiryInterval = null;
-    }
+    stopRequestTimers();
+    stopWatchingAppState();
     set({
       isOnline: false,
       vehicleType: null,

@@ -1,6 +1,6 @@
 import { calculateDistanceMeters } from '@/lib/distance';
 import { calculateBearing, snapToPath, type LatLng } from '@/lib/routeSnapping';
-import { useRef } from 'react';
+import { useState } from 'react';
 
 export interface RoadSnappedVehicle {
   position: LatLng;
@@ -30,10 +30,13 @@ export function useRoadSnappedVehicle(
   rawHeading: number | undefined,
   routeCoordinates: LatLng[]
 ): RoadSnappedVehicle | null {
-  const previous = useRef<{ position: LatLng; heading: number } | null>(null);
+  // The previous snapped fix lives in state (not a ref written during render) so
+  // render stays pure. It is only updated when the result actually changes, so
+  // the extra render React schedules settles immediately.
+  const [previous, setPrevious] = useState<RoadSnappedVehicle | null>(null);
 
   if (!rawLocation) {
-    previous.current = null;
+    if (previous !== null) setPrevious(null);
     return null;
   }
 
@@ -41,22 +44,30 @@ export function useRoadSnappedVehicle(
   const position = snapped?.position ?? rawLocation;
 
   let heading: number;
-  if (previous.current) {
+  if (previous) {
     const moved = calculateDistanceMeters(
-      previous.current.position.latitude,
-      previous.current.position.longitude,
+      previous.position.latitude,
+      previous.position.longitude,
       position.latitude,
       position.longitude
     );
     heading = moved >= MIN_BEARING_DISTANCE_METERS
-      ? calculateBearing(previous.current.position, position)
-      : previous.current.heading;
+      ? calculateBearing(previous.position, position)
+      : previous.heading;
   } else {
     // First fix: prefer the road's own direction over a raw heading value,
     // which is frequently 0/stale before the device has a compass fix.
     heading = snapped?.segmentBearing ?? rawHeading ?? 0;
   }
 
-  previous.current = { position, heading };
-  return { position, heading };
+  const result = { position, heading };
+  if (
+    !previous ||
+    previous.heading !== heading ||
+    previous.position.latitude !== position.latitude ||
+    previous.position.longitude !== position.longitude
+  ) {
+    setPrevious(result);
+  }
+  return result;
 }

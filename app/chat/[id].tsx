@@ -1,8 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
+import type { Message } from '@/types';
+import { useShallow } from 'zustand/react/shallow';
 import {
   View,
   Text,
   ScrollView,
+  type ScrollViewInstance,
   StatusBar,
   TextInput,
   Pressable,
@@ -21,21 +24,38 @@ import { useDriverStore, useMessagingStore, useRideStore, useUserStore } from '@
  * Chat thread screen
  * Bubble-style chat UI. `id` is the order id this thread belongs to.
  */
+const NO_MESSAGES: Message[] = [];
+
 export default function ChatScreen() {
   const { id: orderId } = useLocalSearchParams<{ id: string }>();
-  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
 
   const [inputText, setInputText] = useState('');
 
   const {
     conversations,
-    getMessages,
     sendMessage,
     markAsRead,
     loadMessages,
+    loadOlderMessages,
     startPolling,
     stopPolling,
-  } = useMessagingStore();
+  } = useMessagingStore(
+    useShallow((s) => ({
+      conversations: s.conversations,
+      sendMessage: s.sendMessage,
+      markAsRead: s.markAsRead,
+      loadMessages: s.loadMessages,
+      loadOlderMessages: s.loadOlderMessages,
+      startPolling: s.startPolling,
+      stopPolling: s.stopPolling,
+    })),
+  );
+  // Subscribe to this thread's data directly (a getter function would never
+  // change identity, so it would not re-render when messages arrive).
+  const messages = useMessagingStore((s) => s.messages[orderId || ''] ?? NO_MESSAGES);
+  const hasMoreMessages = useMessagingStore((s) => s.hasMoreMessages[orderId || ''] === true);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
 
   const role = useUserStore((s) => s.role);
   const customerAccount = useUserStore((s) => s.customerAccount);
@@ -47,7 +67,6 @@ export default function ChatScreen() {
   const currentTrip = useDriverStore((s) => s.currentTrip);
 
   const conversation = conversations.find((c) => c.id === orderId);
-  const messages = getMessages(orderId || '');
   const mySenderId = role === 'driver' ? driverAccount?.id : customerAccount?.id;
 
   const participantName =
@@ -69,12 +88,13 @@ export default function ChatScreen() {
     return () => stopPolling();
   }, [orderId, loadMessages, markAsRead, startPolling, stopPolling]);
 
-  // Scroll to bottom on new messages
+  // Scroll to bottom when a NEW latest message arrives (not when older ones are prepended)
+  const lastMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
     setTimeout(() => {
       scrollViewRef.current?.scrollToEnd({ animated: true });
     }, 100);
-  }, [messages.length]);
+  }, [lastMessageId]);
 
   // Handle send message
   const handleSend = () => {
@@ -124,7 +144,7 @@ export default function ChatScreen() {
       />
       
       <View className="flex-1 bg-background">
-        <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+        <StatusBar barStyle="dark-content" />
         
         {/* Online status with safe area */}
         <SafeAreaView edges={['top']} className="bg-background border-b border-gray-200">
@@ -154,6 +174,24 @@ export default function ChatScreen() {
             showsVerticalScrollIndicator={false}
             contentContainerStyle={{ paddingBottom: 16 }}
           >
+          {hasMoreMessages && (
+            <Pressable
+              onPress={async () => {
+                if (!orderId || isLoadingOlder) return;
+                setIsLoadingOlder(true);
+                try {
+                  await loadOlderMessages(orderId);
+                } finally {
+                  setIsLoadingOlder(false);
+                }
+              }}
+              className="items-center py-2 mb-2"
+            >
+              <Text className="text-accent text-sm font-semibold">
+                {isLoadingOlder ? 'Loading…' : 'Load earlier messages'}
+              </Text>
+            </Pressable>
+          )}
           {messages.length === 0 ? (
             <View className="items-center py-8">
               <Text className="text-secondary text-sm">

@@ -36,17 +36,33 @@ function toMessage(row: MessageRow): Message {
   };
 }
 
-/** Full message history for an order's chat thread, oldest first. */
-export async function fetchMessages(orderId: string): Promise<Message[]> {
-  const { data, error } = await insforge.database
+/** How many messages one chat page loads (the newest page on open/poll, then older pages on demand). */
+export const MESSAGE_PAGE_SIZE = 50;
+
+/**
+ * One page of an order's chat thread, oldest first within the page. With no
+ * `beforeIso` this is the newest page; with it, the page of messages strictly
+ * older than that timestamp (for "load earlier").
+ */
+export async function fetchMessages(
+  orderId: string,
+  options: { limit?: number; beforeIso?: string } = {}
+): Promise<Message[]> {
+  const { limit = MESSAGE_PAGE_SIZE, beforeIso } = options;
+
+  let query = insforge.database
     .from('messages')
     .select('id, order_id, sender_type, sender_id, message_text, created_at')
-    .eq('order_id', orderId)
-    .order('created_at', { ascending: true })
+    .eq('order_id', orderId);
+  if (beforeIso) query = query.lt('created_at', beforeIso);
+
+  const { data, error } = await query
+    .order('created_at', { ascending: false })
+    .limit(limit)
     .returns<MessageRow[]>();
 
   if (error || !data) return [];
-  return data.map(toMessage);
+  return data.map(toMessage).reverse();
 }
 
 /** Sends a chat message on the given order's thread. */
@@ -75,23 +91,45 @@ export async function sendMessage(
   return { message: toMessage(data), errorMessage: null };
 }
 
-/** Count of messages from the other party on this order, newer than `sinceIso`. */
-export async function fetchUnreadCount(
-  orderId: string,
+/** Safety cap on how many unread rows the badge query will read in one go. */
+const UNREAD_QUERY_LIMIT = 1000;
+
+/**
+ * Unread counts for many threads in ONE round trip (replaces one count query
+ * per conversation). `sinceByOrder` maps each order id to its last-viewed ISO
+ * timestamp; a message counts as unread when it is from the other party and
+ * newer than that thread's own timestamp. Only two columns are read, narrowed
+ * server-side by the oldest timestamp, then tallied per order here.
+ */
+export async function fetchUnreadCounts(
   myRole: SenderType,
-  sinceIso: string
-): Promise<number> {
+  sinceByOrder: Record<string, string>
+): Promise<Record<string, number>> {
+  const orderIds = Object.keys(sinceByOrder);
+  const counts: Record<string, number> = {};
+  for (const id of orderIds) counts[id] = 0;
+  if (orderIds.length === 0) return counts;
+
   const otherRole: SenderType = myRole === 'customer' ? 'driver' : 'customer';
+  const oldestSince = orderIds.reduce(
+    (min, id) => (sinceByOrder[id] < min ? sinceByOrder[id] : min),
+    sinceByOrder[orderIds[0]]
+  );
 
-  const { count, error } = await insforge.database
+  const { data, error } = await insforge.database
     .from('messages')
-    .select('id', { count: 'exact' })
-    .eq('order_id', orderId)
+    .select('order_id, created_at')
+    .in('order_id', orderIds)
     .eq('sender_type', otherRole)
-    .gt('created_at', sinceIso);
+    .gt('created_at', oldestSince)
+    .limit(UNREAD_QUERY_LIMIT)
+    .returns<{ order_id: string; created_at: string }[]>();
 
-  if (error) return 0;
-  return count ?? 0;
+  if (error || !data) return counts;
+  for (const row of data) {
+    if (row.created_at > sinceByOrder[row.order_id]) counts[row.order_id] += 1;
+  }
+  return counts;
 }
 
 interface ConversationOrderRow {
@@ -121,6 +159,9 @@ export interface OrderConversation {
   lastMessage: string;
   lastMessageTime: Date;
 }
+
+/** Newest-messages window read per conversation when finding each thread's last message. */
+const LAST_MESSAGE_LOOKBACK_PER_ORDER = 20;
 
 interface LastMessageRow {
   order_id: string;
@@ -161,11 +202,14 @@ export async function fetchOrderConversations(
   if (error || !orders || orders.length === 0) return [];
 
   const orderIds = orders.map((o) => o.id);
+  // Bounded: only the newest messages across these orders are needed to find
+  // each thread's last one, not their entire history.
   const { data: messageRows } = await insforge.database
     .from('messages')
     .select('order_id, sender_type, message_text, created_at')
     .in('order_id', orderIds)
     .order('created_at', { ascending: false })
+    .limit(orderIds.length * LAST_MESSAGE_LOOKBACK_PER_ORDER)
     .returns<LastMessageRow[]>();
 
   const lastMessageByOrder = new Map<string, LastMessageRow>();
