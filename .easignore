@@ -1,0 +1,104 @@
+# Files EAS Build does NOT upload.
+#
+# When this file exists, EAS ignores .gitignore completely, so every
+# .gitignore rule is repeated in the first section below. Keep the two files
+# in sync when you add new ignore rules.
+
+# ---------------------------------------------------------------------------
+# Same as .gitignore
+# ---------------------------------------------------------------------------
+
+# dependencies (EAS runs npm install itself)
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native / signing (EAS uses its own managed credentials)
+.kotlin/
+*.orig.*
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+
+# local env files (keys come from the EAS environment instead)
+.env
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+app-example
+
+# generated native folders (EAS regenerates them from app.config.ts)
+/ios
+/android
+
+# InsForge & AI agent tooling
+.insforge
+.agent
+.agents
+.augment
+.claude
+.cline
+.github/
+.kilocode
+.qoder
+.qwen
+.roo
+.trae
+.windsurf
+
+# ---------------------------------------------------------------------------
+# Not needed to build the app
+# ---------------------------------------------------------------------------
+
+# Documentation, prompt logs and audit reports
+*.md
+*.mdx
+prompts/
+audit_reports/
+audit_report/
+docs/
+
+# Backend / server-side code (deployed to InsForge separately)
+backend/
+functions/
+migrations/
+insforge.toml
+
+# Tests and test-only config
+**/__tests__/
+*.test.ts
+*.test.tsx
+tsconfig.test.json
+
+# Editor / IDE settings
+.idea/
+.vscode/
+
+# Logs and local scripts
+*.log
+scripts/
+
+# Git
+.git/
+.gitattributes
