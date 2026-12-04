@@ -1,11 +1,12 @@
 import { Button, RatingStars } from '@/components/ui';
+import { useShallow } from 'zustand/react/shallow';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
 import { useDriverStore } from '@/state';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { BackHandler, Pressable, ScrollView, Text, View } from 'react-native';
 
 /**
  * Post-trip rating screen shown to the driver, reached from
@@ -14,7 +15,9 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
  * trip-summary's handleDone, so the summary data is still available here.
  */
 export default function DriverRatingScreen() {
-  const { lastTripSummary, finishTrip, rateCustomer } = useDriverStore();
+  const { lastTripSummary, finishTrip, rateCustomer } = useDriverStore(
+    useShallow((s) => ({ lastTripSummary: s.lastTripSummary, finishTrip: s.finishTrip, rateCustomer: s.rateCustomer })),
+  );
   const navigation = useNavigation();
 
   const [overallRating, setOverallRating] = useState(0);
@@ -24,9 +27,16 @@ export default function DriverRatingScreen() {
 
   useEffect(() => {
     if (!lastTripSummary) {
-      router.replace('/(customer)/(tabs)');
+      router.replace('/(driver)/(tabs)');
     }
   }, [lastTripSummary]);
+
+  // Prevent hardware back button from causing GO_BACK error since this screen is replaced onto the stack
+  useEffect(() => {
+    const onBackPress = () => true;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+    return () => subscription.remove();
+  }, []);
 
   if (!lastTripSummary) return null;
 

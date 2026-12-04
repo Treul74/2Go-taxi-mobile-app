@@ -1,8 +1,7 @@
 import React, { useCallback } from 'react';
 import { View, Text, ScrollView, StatusBar } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
-import { useFocusEffect } from '@react-navigation/native';
+import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { ConversationItem } from './components';
 import { useMessagingStore } from '@/state';
@@ -36,7 +35,7 @@ export function MessagesScreen() {
 
   return (
     <View className="flex-1 bg-background">
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
       
       <SafeAreaView className="flex-1" edges={['top']}>
         {/* Header */}

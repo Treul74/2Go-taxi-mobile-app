@@ -56,14 +56,8 @@ export function SegmentedControl({
     if (isInitialized) {
       const layout = labelLayouts[selectedKey];
       if (layout) {
-        indicatorX.value = withSpring(layout.x, {
-          damping: 20,
-          stiffness: 300,
-        });
-        indicatorWidth.value = withSpring(layout.width, {
-          damping: 20,
-          stiffness: 300,
-        });
+        indicatorX.set(withSpring(layout.x, { damping: 20, stiffness: 300 }));
+        indicatorWidth.set(withSpring(layout.width, { damping: 20, stiffness: 300 }));
       }
     }
   }, [selectedKey, labelLayouts, isInitialized]);

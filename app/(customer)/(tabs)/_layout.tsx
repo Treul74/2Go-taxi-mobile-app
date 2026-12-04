@@ -1,9 +1,10 @@
 import { colors } from '@/constants/theme';
 import '@/lib/polyfills';
+import { usePollWhileActive } from '@/hooks/usePollWhileActive';
 import { useMessagingStore } from '@/state';
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
-import React, { useEffect } from 'react';
+import React from 'react';
 import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -14,11 +15,8 @@ export default function CustomerTabLayout() {
     const loadConversations = useMessagingStore((state) => state.loadConversations);
     const totalUnread = conversations.reduce((sum, c) => sum + c.unreadCount, 0);
 
-    useEffect(() => {
-        loadConversations();
-        const interval = setInterval(loadConversations, UNREAD_BADGE_POLL_MS);
-        return () => clearInterval(interval);
-    }, [loadConversations]);
+    // Unread badge: polls only while the app is in the foreground.
+    usePollWhileActive(loadConversations, UNREAD_BADGE_POLL_MS);
 
     const insets = useSafeAreaInsets();
 
@@ -59,7 +57,7 @@ export default function CustomerTabLayout() {
                             <Ionicons
                                 name={focused ? 'home' : 'home-outline'}
                                 size={24}
-                                color={color}
+                                color={focused ? colors.accent : colors.secondary}
                             />
                         </View>
                     ),
@@ -74,7 +72,7 @@ export default function CustomerTabLayout() {
                             <Ionicons
                                 name={focused ? 'notifications' : 'notifications-outline'}
                                 size={24}
-                                color={color}
+                                color={focused ? colors.accent : colors.secondary}
                             />
                         </View>
                     ),
@@ -89,7 +87,7 @@ export default function CustomerTabLayout() {
                             <Ionicons
                                 name={focused ? 'chatbubbles' : 'chatbubbles-outline'}
                                 size={24}
-                                color={color}
+                                color={focused ? colors.accent : colors.secondary}
                             />
                             {totalUnread > 0 && (
                                 <View className="absolute -top-0.5 -right-0.5 bg-accent min-w-5 h-5 rounded-full items-center justify-center px-1">
@@ -120,7 +118,7 @@ export default function CustomerTabLayout() {
                             <Ionicons
                                 name={focused ? 'person-circle' : 'person-circle-outline'}
                                 size={24}
-                                color={color}
+                                color={focused ? colors.accent : colors.secondary}
                             />
                         </View>
                     ),

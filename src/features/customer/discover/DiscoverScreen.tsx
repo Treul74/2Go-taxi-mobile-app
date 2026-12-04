@@ -11,9 +11,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, ImageBackground, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-const deliveryImage = require('@/assets/images/asset 2go delivery.png');
-const foodImage = require('@/assets/images/asset 2go food service.png');
-const promoImage = require('@/assets/images/food/asset 50% off.png');
+const deliveryImage = require('@/assets/images/asset 2go delivery.webp');
+const foodImage = require('@/assets/images/asset 2go food service.webp');
+const promoImage = require('@/assets/images/food/asset 50% off.webp');
 
 const RESTAURANTS = [
   { id: 'r1', name: 'Urban Greens', tags: 'Salads • Healthy • $$', rating: 4.8, eta: '15-20 min', icon: 'nutrition' as const, bg: '#DCFCE7', iconColor: '#16A34A' },

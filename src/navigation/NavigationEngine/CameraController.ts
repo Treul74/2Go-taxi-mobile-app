@@ -244,17 +244,30 @@ let lastSnapshot: RelevantSnapshot | null = null;
  * navigation state so the map frames correctly the moment it's ready,
  * rather than waiting for the next store change.
  */
-export function attachMap(handle: CameraControllerMapHandle): void {
+export function attachMap(handle: CameraControllerMapHandle): () => void {
+  // If a different map is still attached (a screen transition can attach the
+  // incoming map before the outgoing one's cleanup runs), it is simply replaced.
   mapHandle = handle;
   if (!unsubscribeStore) {
     unsubscribeStore = useNavigationStore.subscribe(handleStoreChange);
   }
   lastSnapshot = null; // force the upcoming call to treat this as a change
   handleStoreChange();
+
+  // Returned detacher is bound to THIS handle: if another map has attached
+  // since, calling it is a no-op, so a stale cleanup can't detach (and stop
+  // driving) the newer screen's map.
+  return () => detachMap(handle);
 }
 
-/** Detaches the map handle and resets animation bookkeeping. Call on unmount. */
-export function detachMap(): void {
+/**
+ * Detaches the map handle, unsubscribes from the store and resets animation
+ * bookkeeping. Call on unmount. Pass the handle given to `attachMap` (or use
+ * the function it returns) to detach only if that map is still the attached
+ * one; with no argument it detaches whatever is attached.
+ */
+export function detachMap(handle?: CameraControllerMapHandle): void {
+  if (handle && mapHandle !== handle) return;
   mapHandle = null;
   lastAppliedPose = null;
   lastAppliedMode = null;
@@ -636,8 +649,12 @@ function dampPose(from: CameraAnimationState, target: CameraAnimationState, damp
  * an explicitly-given, non-singleton handle (see its own doc) that has no
  * store bookkeeping to update.
  */
-function applyPose(pose: CameraAnimationState, durationMs: number, mode: NavigationMode, cameraState: NavigationState['cameraState']): void {
+function applyPose(rawPose: CameraAnimationState, durationMs: number, mode: NavigationMode, cameraState: NavigationState['cameraState']): void {
   if (!mapHandle) return;
+
+  // 2D top-down only: every camera pose is flattened here, the one place the
+  // engine moves the map, so no mode can tilt it into a 3D view.
+  const pose: CameraAnimationState = { ...rawPose, pitch: MIN_PITCH };
 
   // Native map engines do not support animating `mapPadding` via the `animateCamera`
   // object. Instead, we must apply the padding directly to the MapView prop, which

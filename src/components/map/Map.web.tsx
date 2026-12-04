@@ -256,7 +256,7 @@ export function Map({
 
 const styles = StyleSheet.create({
   container: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   map: {
     width: '100%',

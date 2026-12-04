@@ -158,10 +158,10 @@ Do not introduce new legacy terminology elsewhere.
 
 Do not replace the following technologies without explicit approval.
 
-* **React Native 0.81.5**
-* **Expo SDK ~54.0.31**
+* **React Native 0.88.1**
+* **Expo SDK ~58.0.26**
 * **TypeScript**
-* **Expo Router ~6.0.21**
+* **Expo Router ~58.0.32**
 * **Zustand ^5.0.8**
 * **NativeWind ^4.2.1**
 * **react-native-maps 1.20.1**
@@ -1000,21 +1000,23 @@ Never create an inline Haversine implementation.
 
 ---
 
-# 27. Prompt and Audit Logging
+# 27. Audit Logging
 
-The project uses exactly TWO folders for AI development logging:
+Prompts are NOT logged.
+
+Do not save, copy, or summarize the user's prompts or instructions into any file.
+
+Do not create new files in `prompts/` and do not create any other prompt-log folder. The existing `prompts/` folder is a historical archive only — do not add to it.
+
+The project uses exactly ONE folder for AI development logging:
 
 ```text
-prompts/
 audit_reports/
 ```
-
-These are the only approved logging folders.
 
 Do not create or use:
 
 ```text
-prompt/
 audit_report/
 audit_export/
 reports/
@@ -1025,41 +1027,9 @@ or any other equivalent folder.
 
 ---
 
-# 28. Logging Decision Gate
+# 28. When to Save an Audit Report
 
-Before saving anything, determine what type of work was performed.
-
-## Build / Change / Fix
-
-If the user gave an instruction to:
-
-* Build something
-* Add something
-* Change something
-* Modify something
-* Fix something
-* Implement something
-* Refactor something
-
-save the exact prompt in:
-
-```text
-prompts/
-```
-
-This applies every time.
-
----
-
-## Audit / Review
-
-Save an audit report in:
-
-```text
-audit_reports/
-```
-
-only when:
+Save an audit report in `audit_reports/` whenever an audit is conducted:
 
 1. The user explicitly requested an audit, review, investigation, verification, or check.
 
@@ -1076,128 +1046,32 @@ Examples of security-sensitive work:
 * RLS/security policies
 * Sensitive data access
 
-Routine feature development does NOT automatically create an audit report.
+Routine feature development and fixes do NOT create any log file.
 
 ---
 
-# 29. Logging Rules
-
-## Routine feature/fix
-
-Create:
-
-```text
-prompts/
-```
-
-Only.
-
-## 11. Prompt & Audit Logging
-
-There are two folders, two purposes, two different trigger conditions. They are never
-interchangeable and never share a file. **Before saving anything, answer the decision gate
-below first — do not skip straight to a filename or format.**
-
-### Decision gate — answer this before saving anything
-
-> **Was I just given an instruction to build, change, or fix something?**
-> → Save it to `prompts/`. This happens **every single time**, no exceptions, regardless of
-> what else you do afterward.
->
-> **Am I separately investigating/verifying the app and reporting findings** (and only
-> because either (a) the user explicitly asked for an audit/review/check, or (b) I just
-> finished a security-sensitive feature — auth, payments, secret keys, RLS policies — and am
-> confirming it as a final check)?
-> → Also save a report to `audit_reports/`. This happens only on those two triggers, never
-> automatically for routine feature work.
-
-A single task can produce **one file, or two files, but never a file in the wrong folder**:
-- Routine feature/fix → one file, in `prompts/`, only.
-- Explicit audit request → one file, in `audit_reports/`, only (there may be no new prompt
-  to log if the audit itself wasn't a build instruction).
-- Security-sensitive feature just built → **two** files: the instruction in `prompts/`, and
-  a separate findings report in `audit_reports/`.
-
-If you're unsure which case applies, default to `prompts/` only — an under-logged audit is a
-minor gap; a prompt's instructions mixed into an audit file (or vice versa) breaks both logs.
-
-### 11.1 `prompts/` — every prompt, always
-
-Maintain a folder called **`prompts/`** at the project root (not `prompt/`, not any other
-name).
-
-Every prompt sent in this project — build, fix, or change — gets its own numbered file here,
-in the exact order it was sent, saved immediately after the task is completed. Never edit,
-shorten, or paraphrase the saved prompt.
+# 29. Audit Report Format
 
 **File naming:** `NN_short-description_DD-MM.md`
-- `NN` — zero-padded two-digit sequence number (01, 02, 03...), continuing from the highest
-  existing number in the folder. Never reuse or renumber an earlier file.
-- `short-description` — kebab-case summary of what the prompt implements.
-- `DD-MM` — date sent, hyphens not slashes.
 
-Example: `04_build-home-screen_11-08.md`
-
-**File content — the prompt text only, nothing else:**
-```
-# Prompt 04 — Build home screen
-<the exact prompt text as sent>
-```
-
-No findings, no test results, no "what was built" summary — that content belongs only in
-`audit_reports/`, and only when Section 11's decision gate calls for one.
-
-### 11.2 `audit_reports/` — only on the two triggers above
-
-Maintain a folder called **`audit_reports/`** at the project root (not `audit_report/`, not
-`audit_export/`, not any other name).
-
-**File naming:** `NN_short-description_DD-MM.md`
-- `NN` — zero-padded two-digit sequence number (01, 02, 03...), continuing from the highest existing number in the folder. If tied to a prompt, use the corresponding prompt's number. Never reuse or renumber an earlier file.
-- `short-description` — kebab-case summary of what the audit covers.
-- `DD-MM` — date of the audit, hyphens not slashes.
+* `NN` — zero-padded two-digit sequence number (01, 02, 03...), continuing from the highest existing number in `audit_reports/`. Never reuse or renumber an earlier file.
+* `short-description` — kebab-case summary of what the audit covers.
+* `DD-MM` — date of the audit, hyphens not slashes.
 
 Example: `06_audit-driver-gps-lost_11-08.md`
 
 Do NOT use formats like `audit_03-08-26_11-58_gps-subscription-audit.md`.
 
-Tie the file number and label to the corresponding `prompts/` file if there is one. If an audit was run without a matching build prompt (a pure review request), number it sequentially within `audit_reports/` on its own using the highest sequence number.
+**File content — findings only, never the prompt text:**
 
-**File content — findings only, never the original prompt text:**
-what was audited, files reviewed, what works/doesn't/is missing, any security-sensitive code
-touched, known issues or follow-ups, and the manual test result (pass/fail, on which device).
+* What was audited
+* Files reviewed
+* What works / doesn't work / is missing
+* Any security-sensitive code touched
+* Known issues or follow-ups
+* Manual test result (pass/fail, on which device)
 
-### Self-check before saving either file
-- Does `prompts/` contain anything that reads like a report (findings, test results, "what
-  was built")? That content is misplaced — it belongs in `audit_reports/`, or nowhere at all
-  if no audit was triggered.
-- Does `audit_reports/` contain anything that reads like an instruction ("build X," "fix Y")?
-  That content is misplaced — it belongs in `prompts/`.
-- Was a report written for a routine feature with no explicit audit request and nothing
-  security-sensitive involved? It shouldn't exist — flag it to the user rather than leaving
-  it in place.
-
-# 33. Logging Self-Check
-
-Before saving a prompt:
-
-Ask:
-
-> Is this the exact instruction that was given?
-
-If yes, save it to `prompts/`.
-
-Before saving an audit:
-
-Ask:
-
-> Is this a report of findings from an actual audit/review?
-
-If yes, save it to `audit_reports/`.
-
-Never place findings inside `prompts/`.
-
-Never place build instructions inside `audit_reports/`.
+Never place prompt or instruction text inside `audit_reports/`.
 
 There must be no `audit_export/` folder.
 

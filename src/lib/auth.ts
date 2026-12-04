@@ -1,6 +1,16 @@
 import { insforge } from '@/lib/insforge';
 
+// Newest access token the app holds. The SDK keeps its own copy in its HTTP
+// client; this mirror lets lib/authFetch.ts tell whether another request has
+// already refreshed while it was in flight.
+let currentAccessToken: string | null = null;
+
+export function getCurrentAccessToken(): string | null {
+  return currentAccessToken;
+}
+
 export function syncAuthAccessToken(accessToken: string | null): void {
+  currentAccessToken = accessToken ?? null;
   insforge.setAccessToken(accessToken ?? null);
 }
 

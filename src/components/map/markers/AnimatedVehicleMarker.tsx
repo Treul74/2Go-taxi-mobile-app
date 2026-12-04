@@ -1,6 +1,6 @@
 import { useAnimatedMarker, type AnimatedMarkerCoordinate } from '@/hooks/useAnimatedMarker';
 import { normalizeHeading } from '@/lib/mapAnimation';
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AnimatedMapMarker, CENTER_ANCHOR } from './animatedMarker';
 import { CarMarker, DEFAULT_VEHICLE_MARKER_SIZE, type VehicleMarkerVariant } from './CarMarker';
 
@@ -50,8 +50,8 @@ function VehicleMarker({
   // Frozen at mount: after the first render, Reanimated owns the native
   // coordinate/rotation props. Keeping the React-managed values stable stops
   // reconciliation from ever snapping the marker back to a stale position.
-  const initialCoordinate = useRef(coordinate).current;
-  const initialRotation = useRef(normalizeHeading(heading - cameraBearing)).current;
+  const [initialCoordinate] = useState(coordinate);
+  const [initialRotation] = useState(() => normalizeHeading(heading - cameraBearing));
 
   // Stable element: coordinate/heading updates re-render this wrapper, but the
   // SVG element identity only changes when its appearance actually changes,

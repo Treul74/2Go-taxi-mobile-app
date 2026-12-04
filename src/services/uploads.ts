@@ -71,26 +71,57 @@ async function uploadLocalFile(
   } catch {
     return { document: null, errorMessage: 'Could not read the selected file. Please try again.' };
   }
+  if (!blob.size) {
+    return { document: null, errorMessage: 'The selected file is empty. Please choose another file.' };
+  }
 
   const mimeType = options?.mimeType || blob.type || 'application/octet-stream';
   const ext = fileExtension(options?.fileName || localUri, mimeType);
   const key = `${authId}/${keyPrefix}-${Date.now()}.${ext}`;
 
-  // The SDK sends the file via FormData. Native RN FormData streams files
-  // from a { uri, name, type } descriptor (a Blob part serializes
-  // incorrectly there); the web runtime needs the real Blob. The SDK also
-  // reads .type/.size off the object for the upload strategy request.
-  const file =
-    Platform.OS === 'web'
-      ? blob
-      : ({
-          uri: localUri,
-          name: options?.fileName || `${keyPrefix}.${ext}`,
-          type: mimeType,
-          size: blob.size,
-        } as unknown as Blob);
+  // The SDK sends the file via FormData using the GLOBAL fetch, which in Expo
+  // SDK 58 is expo/fetch. expo/fetch encodes Blob parts but rejects React
+  // Native's { uri, name, type } descriptor ("Unsupported FormDataPart
+  // implementation"), so native sends a real Blob too. The blob read from the
+  // picked file can carry an empty/wrong type, and the SDK reads .type/.size
+  // off it for the upload strategy and the multipart part header, so it is
+  // re-typed with slice() (no copy) and given the filename (expo's FormData
+  // keeps an existing .name). Web keeps passing the blob untouched.
+  let file: Blob = blob;
+  if (Platform.OS !== 'web') {
+    try {
+      file = blob.type === mimeType ? blob : blob.slice(0, blob.size, mimeType);
+      (file as Blob & { name?: string }).name = options?.fileName || `${keyPrefix}.${ext}`;
+    } catch {
+      return {
+        document: null,
+        errorMessage: 'Could not prepare the selected file for upload. Please try again.',
+      };
+    }
+  }
 
-  const { data, error } = await insforge.storage.from(bucket).upload(key, file);
+  // The key is fixed above, so every attempt targets the same object: a retry
+  // can never create a second stored file or a second document reference.
+  // Expired access tokens are refreshed and replayed by lib/authFetch.ts.
+  let { data, error } = await insforge.storage.from(bucket).upload(key, file);
+
+  // The storage host answered the signed-URL upload with 403. The SDK only
+  // keeps the status text ("Forbidden"), so this CANNOT be proven to be an
+  // expired URL (a policy/permission denial looks the same). Retrying is safe
+  // regardless — same fixed key, fresh upload strategy, no DB write — and is
+  // bounded to ONE extra attempt. A repeat 403 is surfaced to the user as is.
+  if (error && error.statusCode === 403 && /upload to storage failed/i.test(error.message)) {
+    ({ data, error } = await insforge.storage.from(bucket).upload(key, file));
+  }
+
+  if (error?.statusCode === 401) {
+    // Refresh already failed (authFetch tried once) — the session is gone.
+    return {
+      document: null,
+      errorMessage: 'Your session has expired. Please sign in again.',
+      requiresReauth: true,
+    };
+  }
 
   if (error || !data) {
     return {

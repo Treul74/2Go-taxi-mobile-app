@@ -221,7 +221,14 @@ interface OrderHistoryRow {
 }
 
 /** The logged-in customer's completed and cancelled orders, newest first. */
-export async function fetchCustomerOrderHistory(): Promise<RideHistoryItem[]> {
+/** Rides loaded per history page. */
+export const RIDE_HISTORY_PAGE_SIZE = 20;
+
+/** One page of the customer's completed/cancelled orders, newest first. */
+export async function fetchCustomerOrderHistory(
+  options: { limit?: number; offset?: number } = {}
+): Promise<RideHistoryItem[]> {
+  const { limit = RIDE_HISTORY_PAGE_SIZE, offset = 0 } = options;
   const customer = await fetchCustomerAccount();
   if (!customer) return [];
 
@@ -233,6 +240,7 @@ export async function fetchCustomerOrderHistory(): Promise<RideHistoryItem[]> {
     .eq('customer_id', customer.id)
     .in('status', ['completed', 'cancelled'])
     .order('created_at', { ascending: false })
+    .range(offset, offset + limit - 1)
     .returns<OrderHistoryRow[]>();
 
   if (error || !data) return [];

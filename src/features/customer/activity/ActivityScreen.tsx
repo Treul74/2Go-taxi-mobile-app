@@ -2,10 +2,9 @@ import { Chip, SkeletonBox } from '@/components/ui';
 import { SegmentedControl } from '../components';
 import { useRideStore } from '@/state';
 import type { RideHistoryStatus } from '@/features/customer/types';
-import { useFocusEffect } from '@react-navigation/native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
-import { ScrollView, StatusBar, Text, View } from 'react-native';
+import { Pressable, ScrollView, StatusBar, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RideListItem } from './components';
 
@@ -19,6 +18,9 @@ export function ActivityScreen() {
   const rideHistory = useRideStore((state) => state.rideHistory);
   const isLoadingHistory = useRideStore((state) => state.isLoadingHistory);
   const fetchRideHistory = useRideStore((state) => state.fetchRideHistory);
+  const historyHasMore = useRideStore((state) => state.historyHasMore);
+  const isLoadingMoreHistory = useRideStore((state) => state.isLoadingMoreHistory);
+  const loadMoreRideHistory = useRideStore((state) => state.loadMoreRideHistory);
 
   const [activeTab, setActiveTab] = useState<TabKey>('upcoming');
   const [selectedFilter, setSelectedFilter] = useState<RideHistoryStatus | 'all'>('all');
@@ -71,7 +73,7 @@ export function ActivityScreen() {
   
   return (
     <View className="flex-1 bg-background">
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
       
       <SafeAreaView className="flex-1" edges={['top']}>
         {/* Header */}
@@ -156,6 +158,13 @@ export function ActivityScreen() {
                 onPress={handleRidePress}
               />
             ))
+          )}
+          {!isLoadingHistory && historyHasMore && filteredRides.length > 0 && (
+            <Pressable onPress={loadMoreRideHistory} className="items-center py-4">
+              <Text className="text-accent font-semibold">
+                {isLoadingMoreHistory ? 'Loading…' : 'Load more rides'}
+              </Text>
+            </Pressable>
           )}
         </ScrollView>
       </SafeAreaView>

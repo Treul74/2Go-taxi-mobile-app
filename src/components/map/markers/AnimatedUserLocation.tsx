@@ -1,5 +1,5 @@
 import { useAnimatedMarker, type AnimatedMarkerCoordinate } from '@/hooks/useAnimatedMarker';
-import React, { useRef } from 'react';
+import React, { useState } from 'react';
 import { AnimatedMapMarker, CENTER_ANCHOR } from './animatedMarker';
 import { UserLocationMarker } from './UserLocationMarker';
 
@@ -24,7 +24,7 @@ function UserLocation({ coordinate, zIndex }: AnimatedUserLocationProps) {
 
   // Frozen at mount — Reanimated owns the native coordinate afterwards (see
   // AnimatedVehicleMarker for the full rationale).
-  const initialCoordinate = useRef(coordinate).current;
+  const [initialCoordinate] = useState(coordinate);
 
   if (!AnimatedMapMarker) {
     // react-native-maps unavailable (Expo Go) — Map already shows MapPlaceholder.

@@ -40,8 +40,8 @@ function Star({ filled, iconSize, marginClass, readonly, onPress }: StarProps) {
   }));
 
   const handlePress = () => {
-    scale.value = 0.8;
-    scale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    scale.set(0.8);
+    scale.set(withSpring(1, { damping: 15, stiffness: 400 }));
     onPress();
   };
 

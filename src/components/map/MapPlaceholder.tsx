@@ -176,7 +176,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   gridContainer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   gridLine: {
     position: 'absolute',

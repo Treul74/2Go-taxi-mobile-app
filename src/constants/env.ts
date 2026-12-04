@@ -7,24 +7,14 @@ import { Platform } from 'react-native';
 
 /**
  * Get the appropriate Google Maps API key for the current platform
- * Returns platform-specific key if available, otherwise falls back to generic key
+ * Returns the key for the current platform, or undefined if it is not configured
  */
 export function getGoogleMapsApiKey(): string | undefined {
-  // Try platform-specific keys first
-  if (Platform.OS === 'web') {
-    return process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_WEB || process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
-  }
-  
-  if (Platform.OS === 'android') {
-    return process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_ANDROID || process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
-  }
-  
-  if (Platform.OS === 'ios') {
-    return process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_IOS || process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
-  }
-  
-  // Fallback to generic key
-  return process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
+  // Only the platform-specific names exist (see .env.example). There is no generic key.
+  if (Platform.OS === 'web') return process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_WEB;
+  if (Platform.OS === 'android') return process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_ANDROID;
+  if (Platform.OS === 'ios') return process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_IOS;
+  return undefined;
 }
 
 /**
@@ -43,7 +33,6 @@ export function getEnvInfo() {
     hasWebKey: !!process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_WEB,
     hasAndroidKey: !!process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_ANDROID,
     hasIosKey: !!process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_IOS,
-    hasGenericKey: !!process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY,
     platform: Platform.OS,
   };
 }

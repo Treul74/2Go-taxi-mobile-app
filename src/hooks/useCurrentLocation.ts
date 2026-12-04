@@ -1,9 +1,23 @@
 import { getHex9 } from '@/core/spatialEngine';
+import { calculateDistanceMeters } from '@/lib/distance';
 import * as GPSManager from '@/navigation/NavigationEngine/GPSManager';
 import type { GPSFix } from '@/navigation/NavigationEngine/types';
 import type { Location as LocationType } from '@/types';
 import * as Location from 'expo-location';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+/** Re-run reverse geocoding only after moving at least this far from the last geocoded point... */
+const GEOCODE_MIN_DISTANCE_METERS = 150;
+/** ...and not more often than this, however fast the device moves. */
+const GEOCODE_MIN_INTERVAL_MS = 15000;
+
+interface GeocodedPlace {
+  latitude: number;
+  longitude: number;
+  address: string;
+  province: string | null;
+  at: number;
+}
 
 /**
  * Hook to get and track user's current location
@@ -30,6 +44,47 @@ export function useCurrentLocation() {
   const [error, setError] = useState<string | null>(null);
   const [permissionStatus, setPermissionStatus] = useState<Location.PermissionStatus | null>(null);
   const [province, setProvince] = useState<string | null>(null);
+  // Last reverse-geocoded place, reused for every fix until the device has
+  // really moved — geocoding on every GPS fix is slow, rate-limited and
+  // pointless for a few metres of drift.
+  const lastGeocode = useRef<GeocodedPlace | null>(null);
+  const geocodeInFlight = useRef(false);
+
+  /** Address + province for a coordinate, hitting the geocoder only when needed (or when `force` is set, e.g. a manual refetch). */
+  async function resolvePlace(
+    latitude: number,
+    longitude: number,
+    force: boolean
+  ): Promise<{ address: string; province: string | null }> {
+    const cached = lastGeocode.current;
+    if (cached && !force) {
+      const moved = calculateDistanceMeters(cached.latitude, cached.longitude, latitude, longitude);
+      const fresh = Date.now() - cached.at < GEOCODE_MIN_INTERVAL_MS;
+      if (moved < GEOCODE_MIN_DISTANCE_METERS || fresh || geocodeInFlight.current) {
+        return { address: cached.address, province: cached.province };
+      }
+    }
+    if (geocodeInFlight.current && cached) {
+      return { address: cached.address, province: cached.province };
+    }
+
+    geocodeInFlight.current = true;
+    let address = cached?.address ?? 'Current Location';
+    let province = cached?.province ?? null;
+    try {
+      const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
+      if (place) {
+        address = `${place.street || ''}, ${place.city || ''}, ${place.region || ''}`.trim();
+        province = place.region || place.subregion || null;
+      }
+      lastGeocode.current = { latitude, longitude, address, province, at: Date.now() };
+    } catch {
+      // Silent failure for geocoding — keep the previous (or default) address.
+    } finally {
+      geocodeInFlight.current = false;
+    }
+    return { address, province };
+  }
 
   useEffect(() => {
     let isMounted = true;
@@ -37,26 +92,15 @@ export function useCurrentLocation() {
     // Applies a GPS fix: reverse geocodes it, indexes it, and updates state.
     // Called for every update GPSManager delivers, not just the first.
     async function applyFix(fix: GPSFix) {
-      let formattedAddress = 'Current Location';
-      let provinceName = null;
-
-      try {
-        const [address] = await Location.reverseGeocodeAsync({
-          latitude: fix.coordinate.latitude,
-          longitude: fix.coordinate.longitude,
-        });
-
-        if (address) {
-          formattedAddress = `${address.street || ''}, ${address.city || ''}, ${address.region || ''}`.trim();
-          provinceName = address.region || address.subregion || null;
-        }
-      } catch (e) {
-        // Silent failure for geocoding
-      }
+      const { address: formattedAddress, province: provinceName } = await resolvePlace(
+        fix.coordinate.latitude,
+        fix.coordinate.longitude,
+        false
+      );
 
       if (!isMounted) return;
 
-      setProvince(provinceName);
+      setProvince((prev) => (prev === provinceName ? prev : provinceName));
 
       const hex9 = getHex9(fix.coordinate.latitude, fix.coordinate.longitude);
 
@@ -123,22 +167,11 @@ export function useCurrentLocation() {
       const fix = await GPSManager.getCurrentFix('customerBalanced');
       if (!fix) throw new Error('Location unavailable');
 
-      let formattedAddress = 'Current Location';
-      let provinceName = null;
-
-      try {
-        const [address] = await Location.reverseGeocodeAsync({
-          latitude: fix.coordinate.latitude,
-          longitude: fix.coordinate.longitude,
-        });
-
-        if (address) {
-          formattedAddress = `${address.street || ''}, ${address.city || ''}, ${address.region || ''}`.trim();
-          provinceName = address.region || address.subregion || null;
-        }
-      } catch (e) {
-        // Geocode failed
-      }
+      const { address: formattedAddress, province: provinceName } = await resolvePlace(
+        fix.coordinate.latitude,
+        fix.coordinate.longitude,
+        true
+      );
 
       setProvince(provinceName);
 

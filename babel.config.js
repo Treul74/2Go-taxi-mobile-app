@@ -5,9 +5,8 @@ module.exports = function (api) {
       ['babel-preset-expo', { jsxImportSource: 'nativewind' }],
       'nativewind/babel',
     ],
-    plugins: [
-      'react-native-reanimated/plugin',
-    ],
+    // No `react-native-reanimated/plugin` here: babel-preset-expo (SDK 58) adds
+    // `react-native-worklets/plugin` automatically when it is installed, and the
+    // Reanimated plugin is only a re-export of it, so listing it applied it twice.
   };
 };
-

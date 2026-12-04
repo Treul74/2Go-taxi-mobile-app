@@ -1,10 +1,11 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { View, Text, ScrollView, StatusBar, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { BackButton } from '@/components/ui';
 import { ProfileCard, RoleSwitcher, SavedAddressesList, MenuList } from './components';
-import { useAuthStore, useUserStore } from '@/state';
+import { useAuthStore, useUserStore, useDriverStore, useRideStore, useDriverWalletStore } from '@/state';
 import { insforge } from '@/lib/insforge';
 
 interface AccountScreenProps {
@@ -27,7 +28,9 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
     driverAccount,
     loadAccounts,
     accountsLoading,
-  } = useUserStore();
+  } = useUserStore(
+    useShallow((s) => ({ profile: s.profile, role: s.role, setRole: s.setRole, savedAddresses: s.savedAddresses, removeSavedAddress: s.removeSavedAddress, driverAccount: s.driverAccount, loadAccounts: s.loadAccounts, accountsLoading: s.accountsLoading })),
+  );
   const setAuthed = useAuthStore((state) => state.setAuthed);
   const resetOnboarding = useAuthStore((state) => state.resetOnboarding);
 
@@ -40,9 +43,22 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
 
   // Driver mode is only reachable with an approved drivers row — enforced
   // here as well as in the RoleSwitcher UI so no tap path can bypass it.
-  const handleRoleChange = (targetRole: typeof role) => {
+  const handleRoleChange = async (targetRole: typeof role) => {
     const canAccessDriverMode = targetRole === 'driver' && driverAccount?.accountStatus === 'approved';
-    setRole(targetRole);
+    const finalRole = canAccessDriverMode ? 'driver' : 'passenger';
+    
+    // Clear previous state and go offline if switching away from driver mode
+    if (finalRole === 'driver') {
+      useRideStore.getState().resetRide();
+    } else {
+      if (driverAccount) {
+        await useDriverStore.getState().goOffline(driverAccount.id);
+      }
+      useDriverStore.getState().resetDriver();
+      useDriverWalletStore.getState().reset();
+    }
+    
+    setRole(finalRole);
     router.replace(canAccessDriverMode ? '/(driver)/(tabs)' : '/(customer)/discover');
   };
 
@@ -228,7 +244,7 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
   
   return (
     <View className="flex-1 bg-background">
-      <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+      <StatusBar barStyle="dark-content" />
       
       <SafeAreaView className="flex-1" edges={['top']}>
         {/* Header */}

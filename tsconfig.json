@@ -17,6 +17,9 @@
   ],
   "exclude": [
     "node_modules",
-    "functions/**/*"
+    "functions/**/*",
+    "**/__tests__/**",
+    "**/*.test.ts",
+    "**/*.test.tsx"
   ]
 }

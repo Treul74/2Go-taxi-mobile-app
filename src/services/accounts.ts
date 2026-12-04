@@ -1,4 +1,4 @@
-import { isInvalidTokenError } from '@/lib/auth';
+import { AccountLookupError, interpretLookup } from '@/services/accountLookup';
 import { insforge } from '@/lib/insforge';
 import { useAuthStore } from '@/state/authStore';
 import type { CustomerAccount, CustomerAccountStatus, DriverAccount, DriverStatus, UploadedDocument, VehicleType } from '@/types';
@@ -46,29 +46,26 @@ function getAuthUserId(): string | null {
   return useAuthStore.getState().authUserId;
 }
 
-/** Customer profile of the currently logged-in user, or null if none. */
-export async function fetchCustomerAccount(): Promise<CustomerAccount | null> {
-  const authId = await getAuthUserId();
-  if (!authId) return null;
+export { AccountLookupError };
 
-  let { data, error } = await insforge.database
-    .from('customers')
+/**
+ * Customer profile of the logged-in user.
+ * Resolves to the account, or null ONLY when the query succeeded and no row
+ * exists. Throws AccountLookupError for anything that is not a definite answer.
+ */
+export async function lookupCustomerAccount(): Promise<CustomerAccount | null> {
+  const authId = getAuthUserId();
+  // No local user id says nothing about the account — never report "not found".
+  if (!authId) throw new AccountLookupError('auth', new Error('No signed-in user id'));
+
+  const data = interpretLookup(
+    await insforge.database
+      .from('customers')
     .select('id, auth_id, first_name, last_name, email, phone_number, account_status, profile_photo_url, profile_photo_key')
     .eq('auth_id', authId)
-    .maybeSingle<CustomerRow>();
-
-  // The access token minted at login can expire mid-session (e.g. by the
-  // time a long trip ends) — refresh once and retry rather than reporting
-  // "not signed in" for what is actually a stale token.
-  if (isInvalidTokenError(error) && (await useAuthStore.getState().refreshSession())) {
-    ({ data, error } = await insforge.database
-      .from('customers')
-      .select('id, auth_id, first_name, last_name, email, phone_number, account_status, profile_photo_url, profile_photo_key')
-      .eq('auth_id', authId)
-      .maybeSingle<CustomerRow>());
-  }
-
-  if (error || !data) return null;
+    .maybeSingle<CustomerRow>()
+  );
+  if (!data) return null;
 
   return {
     id: data.id,
@@ -84,28 +81,21 @@ export async function fetchCustomerAccount(): Promise<CustomerAccount | null> {
 }
 
 /**
- * Driver profile of the currently logged-in user, or null if they have never
- * applied. This is the ONLY duplicate check for the Become a Driver flow.
+ * Driver profile of the logged-in user: the account, null when the user has
+ * never applied (query succeeded, no row), or AccountLookupError.
  */
-export async function fetchDriverAccount(): Promise<DriverAccount | null> {
-  const authId = await getAuthUserId();
-  if (!authId) return null;
+export async function lookupDriverAccount(): Promise<DriverAccount | null> {
+  const authId = getAuthUserId();
+  if (!authId) throw new AccountLookupError('auth', new Error('No signed-in user id'));
 
-  let { data, error } = await insforge.database
-    .from('drivers')
+  const data = interpretLookup(
+    await insforge.database
+      .from('drivers')
     .select('id, auth_id, first_name, last_name, email, phone_number, account_status, vehicle_type, profile_photo_url, profile_photo_key')
     .eq('auth_id', authId)
-    .maybeSingle<DriverRow>();
-
-  if (isInvalidTokenError(error) && (await useAuthStore.getState().refreshSession())) {
-    ({ data, error } = await insforge.database
-      .from('drivers')
-      .select('id, auth_id, first_name, last_name, email, phone_number, account_status, vehicle_type, profile_photo_url, profile_photo_key')
-      .eq('auth_id', authId)
-      .maybeSingle<DriverRow>());
-  }
-
-  if (error || !data) return null;
+    .maybeSingle<DriverRow>()
+  );
+  if (!data) return null;
 
   return {
     id: data.id,
@@ -119,6 +109,30 @@ export async function fetchDriverAccount(): Promise<DriverAccount | null> {
     profilePhotoUrl: data.profile_photo_url,
     profilePhotoKey: data.profile_photo_key,
   };
+}
+
+/** Customer profile of the currently logged-in user, or null if none / unavailable. */
+export async function fetchCustomerAccount(): Promise<CustomerAccount | null> {
+  try {
+    return await lookupCustomerAccount();
+  } catch (e) {
+    if (e instanceof AccountLookupError) return null;
+    throw e;
+  }
+}
+
+/**
+ * Driver profile of the currently logged-in user, or null if they have never
+ * applied (or the lookup was unavailable — createDriverProfile below treats
+ * that through its own insert error, never as a duplicate).
+ */
+export async function fetchDriverAccount(): Promise<DriverAccount | null> {
+  try {
+    return await lookupDriverAccount();
+  } catch (e) {
+    if (e instanceof AccountLookupError) return null;
+    throw e;
+  }
 }
 
 /**

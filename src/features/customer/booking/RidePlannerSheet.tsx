@@ -1,4 +1,5 @@
 import { USER_LOCATION_COLOR } from '@/components/map/markers';
+import { useShallow } from 'zustand/react/shallow';
 import { Button, IconButton, Input } from '@/components/ui';
 import { useCurrentLocation } from '@/hooks/useCurrentLocation';
 import { formatDisplayAddress } from '@/lib';
@@ -11,7 +12,7 @@ import type { LatLng } from '@/navigation/NavigationEngine/types';
 import { useRideStore, useUserStore } from '@/state';
 import type { Location, PaymentMethod, SavedAddress } from '@/types';
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BookForSomeoneModal } from './BookForSomeoneModal';
@@ -67,7 +68,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
   const [pickupQuery, setPickupQuery] = useState('');
 
   // Animation for card minimization
-  const cardHeightAnim = useRef(new Animated.Value(1)).current;
+  const [cardHeightAnim] = useState(() => new Animated.Value(1));
 
   // Animate card when map is being dragged
   useEffect(() => {
@@ -105,7 +106,9 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
     clearRoute,
     calculateVehicleFares,
     isFareCalculating,
-  } = useRideStore();
+  } = useRideStore(
+    useShallow((s) => ({ selectedVehicle: s.selectedVehicle, setVehicle: s.setVehicle, vehicleOptions: s.vehicleOptions, paymentMethod: s.paymentMethod, setPaymentMethod: s.setPaymentMethod, scheduledFor: s.scheduledFor, setScheduledFor: s.setScheduledFor, bookingFor: s.bookingFor, setBookingFor: s.setBookingFor, driverInstructions: s.driverInstructions, setDriverInstructions: s.setDriverInstructions, pickup: s.pickup, isPickupManual: s.isPickupManual, pickupServiceAreaAvailable: s.pickupServiceAreaAvailable, destination: s.destination, setPickup: s.setPickup, setDestination: s.setDestination, setRouteData: s.setRouteData, clearRoute: s.clearRoute, calculateVehicleFares: s.calculateVehicleFares, isFareCalculating: s.isFareCalculating })),
+  );
 
   // No filtered vehicles needed - use all vehicle options
   const vehicles = vehicleOptions;

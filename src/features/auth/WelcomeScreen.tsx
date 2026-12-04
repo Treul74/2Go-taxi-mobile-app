@@ -32,7 +32,7 @@ type Slide = SingleSlide | SplitSlide;
 const slides: Slide[] = [
   {
     layout: 'single',
-    image: require('@/assets/images/Asset 1 Car.png'),
+    image: require('@/assets/images/Asset 1 Car.webp'),
     title: 'Booking for Smart Rides',
     subtitle: 'Book your ride instantly — fast, simple, safe, and reliable transport',
     nextLabel: 'Next  →',
@@ -40,8 +40,8 @@ const slides: Slide[] = [
   {
     layout: 'split',
     splitImages: [
-      { source: require('@/assets/images/Asset 1 Car.png'), label: 'Taxi' },
-      { source: require('@/assets/images/Asset 2 Bike.png'), label: 'Motorbike' },
+      { source: require('@/assets/images/Asset 1 Car.webp'), label: 'Taxi' },
+      { source: require('@/assets/images/Asset 2 Bike.webp'), label: 'Motorbike' },
     ],
     title: 'Choose Your Ride',
     subtitle: 'Pick from cars, motorbikes, or tricycles — whatever fits your trip',
@@ -49,7 +49,7 @@ const slides: Slide[] = [
   },
   {
     layout: 'single',
-    image: require('@/assets/images/Asset 3 Truck.png'),
+    image: require('@/assets/images/Asset 3 Truck.webp'),
     title: 'Send It Your Way',
     subtitle: 'Fast, reliable delivery for your packages, anytime you need it',
     nextLabel: 'Get Started',

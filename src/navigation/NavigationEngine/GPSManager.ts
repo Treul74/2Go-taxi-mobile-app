@@ -63,8 +63,10 @@
 
 import { calculateDistanceMeters } from '@/lib/distance';
 import { normalizeHeading, shortestRotation } from '@/lib/mapAnimation';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
+import { Platform } from 'react-native';
 import type { GPSFix, GPSFixQuality, GPSProfile, GPSSignalStatus } from './types';
 
 // ---------------------------------------------------------------------------
@@ -319,6 +321,31 @@ const ACCURACY_WINDOW_SIZE = 20;
 
 const BACKGROUND_LOCATION_TASK = '2go-navigation-engine-background-location';
 
+/**
+ * Expo Go cannot run background location (no foreground-service / background
+ * entitlements, and TaskManager location tasks are unsupported there), and
+ * the web has neither. Foreground tracking works everywhere. Development and
+ * production native builds (Bare / Standalone) support background tracking.
+ */
+const IS_EXPO_GO = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+const BACKGROUND_TRACKING_SUPPORTED = !IS_EXPO_GO && Platform.OS !== 'web';
+
+/** True when this runtime can run `mode: 'background'` tracking (false in Expo Go and on web). */
+export function isBackgroundTrackingSupported(): boolean {
+  return BACKGROUND_TRACKING_SUPPORTED;
+}
+
+/** Background requests silently degrade to foreground tracking where background is unsupported. */
+function resolveMode(mode: GPSTrackingMode): GPSTrackingMode {
+  if (mode === 'background' && !BACKGROUND_TRACKING_SUPPORTED) {
+    if (__DEV__) {
+      console.warn('[GPSManager] Background tracking is unavailable in this runtime (Expo Go/web); using foreground tracking.');
+    }
+    return 'foreground';
+  }
+  return mode;
+}
+
 // ---------------------------------------------------------------------------
 // Module-level state (the "one global watcher")
 // ---------------------------------------------------------------------------
@@ -370,17 +397,23 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
 // Must run at module load time (top-level), not inside a function — this is
 // an expo-task-manager requirement so the task is registered before the OS
 // can invoke it, including after the JS engine restarts in the background.
-TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
-  if (error) {
-    setStatus('lost');
-    return;
+if (BACKGROUND_TRACKING_SUPPORTED) {
+  try {
+    TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
+      if (error) {
+        setStatus('lost');
+        return;
+      }
+      const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations;
+      const latest = locations?.[locations.length - 1];
+      if (latest) {
+        handleRawLocation(latest);
+      }
+    });
+  } catch (error) {
+    if (__DEV__) console.warn('[GPSManager] TaskManager.defineTask failed:', error);
   }
-  const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations;
-  const latest = locations?.[locations.length - 1];
-  if (latest) {
-    handleRawLocation(latest);
-  }
-});
+}
 
 // ---------------------------------------------------------------------------
 // Location quality scoring (Task 4)
@@ -682,11 +715,13 @@ function updatePermissionStatus(next: GPSPermissionStatus): void {
 export async function checkPermissions(): Promise<GPSPermissionStatus> {
   const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => false);
   const foreground = await Location.getForegroundPermissionsAsync();
-  const background = await Location.getBackgroundPermissionsAsync();
+  const background = BACKGROUND_TRACKING_SUPPORTED
+    ? await Location.getBackgroundPermissionsAsync().catch(() => null)
+    : null;
   const result: GPSPermissionStatus = {
     servicesEnabled,
     foregroundGranted: foreground.status === Location.PermissionStatus.GRANTED,
-    backgroundGranted: background.status === Location.PermissionStatus.GRANTED,
+    backgroundGranted: background?.status === Location.PermissionStatus.GRANTED,
     canAskAgain: foreground.canAskAgain,
   };
   updatePermissionStatus(result);
@@ -700,7 +735,8 @@ export async function checkPermissions(): Promise<GPSPermissionStatus> {
  * requested). Throws `GPSManagerError` on denial so callers don't have to
  * re-check a boolean before every `start()`.
  */
-export async function requestPermissions(mode: GPSTrackingMode): Promise<GPSPermissionStatus> {
+export async function requestPermissions(requestedMode: GPSTrackingMode): Promise<GPSPermissionStatus> {
+  const mode = resolveMode(requestedMode);
   const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => false);
   if (!servicesEnabled) {
     throw new GPSManagerError('Location services are disabled at the OS level.', 'SERVICES_DISABLED');
@@ -767,6 +803,7 @@ async function teardownSubscription(): Promise<void> {
     foregroundSubscription.remove();
     foregroundSubscription = null;
   }
+  if (!BACKGROUND_TRACKING_SUPPORTED) return;
   const backgroundTaskRunning = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(
     () => false
   );
@@ -790,7 +827,8 @@ export function start(mode: GPSTrackingMode, profile: GPSProfile): Promise<void>
   return enqueue(() => performStart(mode, profile, false));
 }
 
-async function performStart(mode: GPSTrackingMode, profile: GPSProfile, force: boolean): Promise<void> {
+async function performStart(requestedMode: GPSTrackingMode, profile: GPSProfile, force: boolean): Promise<void> {
+  const mode = resolveMode(requestedMode);
   if (!force && trackingState === 'tracking' && !isPaused && activeMode === mode && activeProfile === profile) {
     return;
   }
@@ -884,17 +922,23 @@ async function performStart(mode: GPSTrackingMode, profile: GPSProfile, force: b
 
 /** Tears down whichever subscription (foreground or background) is currently active and forgets the active mode/profile. Safe to call when nothing is running. For a transient interruption, prefer `pause()` (which remembers mode/profile so `resume()` can restore them). */
 export function stop(): Promise<void> {
-  return enqueue(performStop);
+  return enqueue(() => performStop(true));
 }
 
-async function performStop(): Promise<void> {
+/**
+ * `resetConsumers` is true for an explicit `stop()` (a hard stop that
+ * forgets every consumer) and false when called from `release()`, which has
+ * already confirmed the count is zero — resetting there could wipe a consumer
+ * that called `acquire()` in between.
+ */
+async function performStop(resetConsumers: boolean): Promise<void> {
   const wasBackground = activeMode === 'background' && trackingState === 'tracking';
   await teardownSubscription();
 
   activeMode = null;
   activeProfile = null;
   isPaused = false;
-  consumerCount = 0;
+  if (resetConsumers) consumerCount = 0;
   trackingState = 'stopped';
   resetSmoothingState();
   resetDiagnosticCounters();
@@ -990,15 +1034,16 @@ export function setProfile(profile: GPSProfile): Promise<void> {
  * starts it if it isn't already. Pair every `acquire()` with exactly one
  * `release()` (typically in a `useEffect` cleanup) — tracking only actually
  * stops once every consumer has released it.
+ *
+ * The count is taken synchronously and is NOT rolled back if `start()`
+ * fails (permission denied, services off, ...): the caller's cleanup still
+ * calls `release()`, and rolling back here would make that second decrement
+ * steal a reference from another consumer. To retry after a failure, call
+ * `start()` (idempotent, no extra reference) — never a second `acquire()`.
  */
 export async function acquire(mode: GPSTrackingMode, profile: GPSProfile): Promise<void> {
   consumerCount += 1;
-  try {
-    await start(mode, profile);
-  } catch (error) {
-    consumerCount = Math.max(0, consumerCount - 1);
-    throw error;
-  }
+  await start(mode, profile);
 }
 
 /** Releases one `acquire()`. Stops tracking once the count reaches zero. Safe to call more times than `acquire()` was — extra calls are no-ops. */
@@ -1006,7 +1051,12 @@ export function release(): void {
   if (consumerCount === 0) return;
   consumerCount -= 1;
   if (consumerCount === 0) {
-    void stop();
+    // Re-check inside the queue: a screen transition often releases the old
+    // consumer and acquires the new one back-to-back, in which case the
+    // watcher must stay up instead of being stopped and restarted.
+    void enqueue(async () => {
+      if (consumerCount === 0) await performStop(false);
+    });
   }
 }
 

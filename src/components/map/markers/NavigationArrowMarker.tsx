@@ -1,7 +1,7 @@
 import { colors } from '@/constants/theme';
 import { useAnimatedMarker, type AnimatedMarkerCoordinate } from '@/hooks/useAnimatedMarker';
 import { normalizeHeading } from '@/lib/mapAnimation';
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useState } from 'react';
 import Svg, { Path } from 'react-native-svg';
 import { AnimatedMapMarker, CENTER_ANCHOR } from './animatedMarker';
 
@@ -60,8 +60,8 @@ function NavigationArrow({
 
   // Frozen at mount — Reanimated owns the native coordinate/rotation props
   // afterwards (see AnimatedVehicleMarker for the full rationale).
-  const initialCoordinate = useRef(coordinate).current;
-  const initialRotation = useRef(normalizeHeading(heading - cameraBearing)).current;
+  const [initialCoordinate] = useState(coordinate);
+  const [initialRotation] = useState(() => normalizeHeading(heading - cameraBearing));
 
   const arrowIcon = useMemo(() => <ArrowIcon size={size} />, [size]);
 

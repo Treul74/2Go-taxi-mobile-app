@@ -7,11 +7,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  NativeSyntheticEvent,
   StyleSheet,
   Text,
   TextInput,
-  TextInputKeyPressEventData,
+  type TextInputInstance,
+  type TextInputKeyPressEvent,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -32,7 +32,7 @@ export function OtpScreen() {
   const [secondsLeft, setSecondsLeft] = useState(RESEND_SECONDS);
   const [verifying, setVerifying] = useState(false);
   const [resending, setResending] = useState(false);
-  const inputRefs = useRef<Array<TextInput | null>>(Array(OTP_LENGTH).fill(null));
+  const inputRefs = useRef<Array<TextInputInstance | null>>(Array(OTP_LENGTH).fill(null));
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const setAuthed = useAuthStore((state) => state.setAuthed);
@@ -68,7 +68,7 @@ export function OtpScreen() {
   };
 
   const handleKeyPress = (
-    e: NativeSyntheticEvent<TextInputKeyPressEventData>,
+    e: TextInputKeyPressEvent,
     index: number,
   ) => {
     if (e.nativeEvent.key === 'Backspace') {
@@ -137,7 +137,7 @@ export function OtpScreen() {
     }
 
     await setAuthed(true, data?.refreshToken, data?.user?.id);
-    router.replace('/(customer)/discover');
+    router.replace('/');
   };
 
   const formatCountdown = (s: number) =>

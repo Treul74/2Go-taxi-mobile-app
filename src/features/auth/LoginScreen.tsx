@@ -1,5 +1,6 @@
 import { Divider } from '@/components/ui';
 import { signInWithPasswordAndSyncAccessToken } from '@/lib/auth';
+import { insforge } from '@/lib/insforge';
 import { useAuthStore } from '@/state/authStore';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -60,6 +61,23 @@ export function LoginScreen() {
         router.push({ pathname: '/otp', params: { email: email.trim() } });
         return;
       }
+      // The auth API gives the same generic error for an unknown email and a
+      // wrong password, so check the customers table (as signup does) to tell
+      // the user which one it is.
+      if (error.statusCode === 401 || error.statusCode === 404) {
+        const { data: existing } = await insforge.database
+          .from('customers')
+          .select('id')
+          .eq('email', email.trim())
+          .maybeSingle();
+
+        if (!existing) {
+          setEmailError('No account found with this email. Please sign up.');
+          return;
+        }
+        setPasswordError('Incorrect password. Please try again.');
+        return;
+      }
       Alert.alert('Could not sign in', error.message);
       return;
     }
@@ -71,7 +89,7 @@ export function LoginScreen() {
     }
 
     await setAuthed(true, data?.refreshToken, userId);
-    router.replace('/(customer)/discover');
+    router.replace('/');
   };
 
   const handleForgotPress = () => {
@@ -200,7 +218,7 @@ export function LoginScreen() {
 
         {/* Sign up */}
         <View style={styles.signupRow}>
-          <Text style={styles.signupText}>Don't have an account? </Text>
+          <Text style={styles.signupText}>Don&apos;t have an account? </Text>
           <TouchableOpacity onPress={() => router.push('/signup')} activeOpacity={0.7}>
             <Text style={styles.signupLink}>Sign Up</Text>
           </TouchableOpacity>

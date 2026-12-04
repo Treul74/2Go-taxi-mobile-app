@@ -1,4 +1,5 @@
 import { Card } from '@/components/ui';
+import { useShallow } from 'zustand/react/shallow';
 import { useDriverStore, useDriverWalletStore } from '@/state';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
@@ -7,8 +8,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 export function WalletScreen() {
     const [activeTab, setActiveTab] = useState<'wallet' | 'dashboard'>('wallet');
-    const { stats } = useDriverStore();
-    const { availableBalance, todayEarnings, weekEarnings, totalTripsToday, transactions } = useDriverWalletStore();
+    const { stats } = useDriverStore(
+    useShallow((s) => ({ stats: s.stats })),
+  );
+    const { availableBalance, todayEarnings, weekEarnings, totalTripsToday, transactions } = useDriverWalletStore(
+    useShallow((s) => ({ availableBalance: s.availableBalance, todayEarnings: s.todayEarnings, weekEarnings: s.weekEarnings, totalTripsToday: s.totalTripsToday, transactions: s.transactions })),
+  );
 
     const balanceLimit = 5.00;
 
@@ -59,7 +64,7 @@ export function WalletScreen() {
 
     return (
         <View className="flex-1 bg-background">
-            <StatusBar barStyle="dark-content" backgroundColor="#E7F1F9" />
+            <StatusBar barStyle="dark-content" />
 
             <SafeAreaView className="flex-1" edges={['top']}>
                 {/* Fixed Header: Tab Switcher + Fixed Calendar */}
@@ -123,7 +128,7 @@ export function WalletScreen() {
                         {/* Today Summary */}
                         <View className="px-5 mt-4">
                             <Card variant="default" padding="md" className="bg-white shadow-sm border-0">
-                                <Text className="text-secondary font-bold uppercase tracking-wider text-[11px] mb-3">Today's Earnings</Text>
+                                <Text className="text-secondary font-bold uppercase tracking-wider text-[11px] mb-3">Today&apos;s Earnings</Text>
                                 <View className="flex-row justify-between items-center">
                                     <View>
                                         <Text className="text-secondary text-[11px]">Daily Net</Text>
@@ -180,7 +185,7 @@ export function WalletScreen() {
                         {/* Performance Header Summary */}
                         <View className="px-5 mt-6">
                             <Card variant="default" padding="lg" className="bg-white shadow-sm border-0">
-                                <Text className="text-secondary font-bold uppercase tracking-wider text-[11px] mb-4">Today's Performance</Text>
+                                <Text className="text-secondary font-bold uppercase tracking-wider text-[11px] mb-4">Today&apos;s Performance</Text>
                                 <View className="flex-row justify-between mb-2">
                                     <View>
                                         <Text className="text-primary font-bold text-3xl">{todayStats.trips}</Text>
@@ -188,7 +193,7 @@ export function WalletScreen() {
                                     </View>
                                     <View className="items-end">
                                         <Text className="text-accent font-bold text-3xl">{formatCurrency(todayStats.earnings)}</Text>
-                                        <Text className="text-secondary text-xs">Today's Revenue</Text>
+                                        <Text className="text-secondary text-xs">Today&apos;s Revenue</Text>
                                     </View>
                                 </View>
                             </Card>

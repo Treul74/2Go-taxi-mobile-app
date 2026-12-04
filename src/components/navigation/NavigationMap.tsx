@@ -3,7 +3,6 @@ import type { MapProps } from '@/components/map/Map';
 import { formatManeuverDistance } from '@/lib/distance';
 import {
   attachMap,
-  detachMap,
   setChrome,
   setViewportSize,
   type CameraControllerMapHandle,
@@ -97,7 +96,7 @@ export function NavigationMap({ mapType, children }: NavigationMapProps) {
   const role = useUserStore((s) => s.role);
 
   useEffect(() => {
-    attachMap({
+    const detach = attachMap({
       // `Map.web.tsx` doesn't forward an `animateCamera` method (no
       // react-native-maps equivalent exists there) — guarded so
       // CameraController's calls are a safe no-op on web instead of a
@@ -119,7 +118,7 @@ export function NavigationMap({ mapType, children }: NavigationMapProps) {
       },
       setPadding: (padding) => setMapPadding(padding),
     });
-    return () => detachMap();
+    return detach;
   }, []);
 
   // Reports real safe-area insets so AutoFitEngine's fit-style shots

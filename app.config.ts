@@ -1,5 +1,16 @@
 import { ConfigContext, ExpoConfig } from 'expo/config';
 
+const androidMapsKey = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_ANDROID;
+const iosMapsKey = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_IOS;
+
+// Native builds need these at build time (set in .env locally, or the EAS environment).
+if (process.env.EAS_BUILD && (!androidMapsKey || !iosMapsKey)) {
+  console.warn(
+    '[app.config] Missing EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_ANDROID and/or _IOS in this EAS environment. ' +
+      'The native build will have no Google Maps key and the map will show the placeholder.',
+  );
+}
+
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: '2Go',
@@ -9,13 +20,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   icon: './src/assets/images/icon.png',
   scheme: 'twogo',
   userInterfaceStyle: 'automatic',
-  newArchEnabled: true,
   ios: {
     supportsTablet: true,
     bundleIdentifier: 'com.twogo.lusaka',
     infoPlist: {
-      NSLocationWhenInUseUsageDescription: '2Go needs your location to show nearby drivers and calculate routes.',
-      NSLocationAlwaysAndWhenInUseUsageDescription: '2Go needs your location to show nearby drivers and calculate routes.',
+      // Location and contacts usage strings are set by the expo-location / expo-contacts plugins below.
+      UIBackgroundModes: ['location'],
     },
   },
   android: {
@@ -25,12 +35,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       backgroundImage: './src/assets/images/android-icon-background.png',
       monochromeImage: './src/assets/images/android-icon-monochrome.png',
     },
-    edgeToEdgeEnabled: true,
     predictiveBackGestureEnabled: false,
     package: 'com.twogo.lusaka',
-    permissions: [
-      'ACCESS_COARSE_LOCATION',
-      'ACCESS_FINE_LOCATION',
+    // Location permissions (incl. background) are added by the expo-location plugin.
+    blockedPermissions: [
+      'android.permission.RECORD_AUDIO',
+      'android.permission.WRITE_CONTACTS', // app only reads contacts
     ],
   },
   web: {
@@ -41,6 +51,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     'expo-router',
     'expo-font',
     'expo-web-browser',
+    'expo-image',
+    // Android release signing (production keystore, never debug) + Gradle memory. See the plugin.
+    './plugins/withAndroidBuildConfig',
     [
       'expo-splash-screen',
       {
@@ -51,11 +64,29 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ],
 
     [
+      // Writes the Android manifest meta-data, the iOS GMSApiKey/AppDelegate init and the Google pod.
+      'react-native-maps',
+      {
+        androidGoogleMapsApiKey: androidMapsKey,
+        iosGoogleMapsApiKey: iosMapsKey,
+      },
+    ],
+
+    [
       'expo-location',
       {
-        locationAlwaysAndWhenInUsePermission: '2Go needs your location to show nearby drivers and calculate routes.',
-        locationAlwaysPermission: '2Go needs your location to show nearby drivers and calculate routes.',
+        locationAlwaysAndWhenInUsePermission: '2Go needs your location, even when the app is in the background, to keep navigation and trip tracking working.',
+        locationAlwaysPermission: '2Go needs your location, even when the app is in the background, to keep navigation and trip tracking working.',
         locationWhenInUsePermission: '2Go needs your location to show nearby drivers and calculate routes.',
+        isAndroidBackgroundLocationEnabled: true,
+        isIosBackgroundLocationEnabled: true,
+      },
+    ],
+
+    [
+      'expo-contacts',
+      {
+        contactsPermission: '2Go accesses your contacts so you can book a ride for someone you know.',
       },
     ],
 
@@ -63,6 +94,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       'expo-image-picker',
       {
         photosPermission: '2Go accesses your photos so you can upload a driver profile photo.',
+        microphonePermission: false,
       },
     ],
   ],

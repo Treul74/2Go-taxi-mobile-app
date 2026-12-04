@@ -1,5 +1,5 @@
 import { MARKER_ANIMATION, normalizeHeading, shortestRotation } from '@/lib/mapAnimation';
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import {
   cancelAnimation,
   Easing,
@@ -61,7 +61,7 @@ export function useAnimatedMarker({
 
   // Fixed on first render: toggling heading tracking per instance is not
   // supported because the animated-props worklet shape must stay stable.
-  const tracksHeading = useRef(heading !== undefined).current;
+  const [tracksHeading] = useState(heading !== undefined);
 
   useEffect(() => {
     const timing = { duration: positionDurationMs, easing: Easing.linear };

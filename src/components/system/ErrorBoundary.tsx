@@ -73,7 +73,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             
             <Text style={styles.title}>Oops! Something went wrong</Text>
             <Text style={styles.subtitle}>
-              The app encountered an error. Don't worry, your data is safe.
+              The app encountered an error. Don&apos;t worry, your data is safe.
             </Text>
 
             {__DEV__ && this.state.error && (

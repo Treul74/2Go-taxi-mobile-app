@@ -1,4 +1,5 @@
 import { useDriverWalletStore } from '@/state';
+import { useShallow } from 'zustand/react/shallow';
 import React from 'react';
 import { ScrollView, Text, View } from 'react-native';
 
@@ -13,7 +14,9 @@ const StatCard = ({ label, value, subValue, highlight = false }: { label: string
 );
 
 export const DashboardStats = () => {
-    const { todayEarnings, totalTripsToday, availableBalance } = useDriverWalletStore();
+    const { todayEarnings, totalTripsToday, availableBalance } = useDriverWalletStore(
+    useShallow((s) => ({ todayEarnings: s.todayEarnings, totalTripsToday: s.totalTripsToday, availableBalance: s.availableBalance })),
+  );
 
     // No manual refresh needed, zustand handles it automatically
 
