@@ -41,7 +41,7 @@ export default function DriverTripSummaryScreen() {
 
   if (!lastTripSummary) return null;
 
-  const { customerName, distance, duration, waitingDuration, fareAmount, serviceFeeAmount, netEarnings } = lastTripSummary;
+  const { customerName, distance, duration, waitingDuration, fareAmount, serviceFeeAmount, earnings } = lastTripSummary;
 
   return (
     <SafeAreaView className="flex-1 bg-background items-center justify-center px-6" edges={['top', 'bottom']}>
@@ -52,7 +52,7 @@ export default function DriverTripSummaryScreen() {
         waitingDuration={waitingDuration}
         fareAmount={fareAmount}
         serviceFeeAmount={serviceFeeAmount}
-        netEarnings={netEarnings}
+        earnings={earnings}
         onDone={handleDone}
       />
     </SafeAreaView>

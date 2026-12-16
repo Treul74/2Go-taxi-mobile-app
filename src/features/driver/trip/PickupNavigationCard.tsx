@@ -14,6 +14,8 @@ export interface PickupNavigationCardProps {
     isCalculating: boolean;
     onStartPickup: () => void;
     onCallCustomer: () => void;
+    /** Opens the cancel-ride flow (accepted rides only, before the trip starts). */
+    onCancelTrip?: () => void;
 }
 
 export function PickupNavigationCard({
@@ -27,6 +29,7 @@ export function PickupNavigationCard({
     isCalculating,
     onStartPickup,
     onCallCustomer,
+    onCancelTrip,
 }: PickupNavigationCardProps) {
     return (
         <Card variant="default" className="mb-4 shadow-xl">
@@ -101,6 +104,11 @@ export function PickupNavigationCard({
                 >
                     {routeError ? 'Retry Route' : 'Start Pickup'}
                 </Button>
+                {onCancelTrip && (
+                    <Button variant="ghost" onPress={onCancelTrip} fullWidth>
+                        Cancel Ride
+                    </Button>
+                )}
             </View>
         </Card>
     );

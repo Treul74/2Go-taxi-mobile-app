@@ -87,6 +87,9 @@ export interface MapProps {
   /** Render the driver marker as a heading-aware directional arrow instead of the top-down car icon (used during turn-by-turn navigation) */
   navigationArrowMode?: boolean;
 
+  /** With navigationArrowMode: keep the arrow pointing to the top of the screen (the camera is rotating course-up underneath it), instead of rotating it by heading. */
+  navigationArrowUpright?: boolean;
+
   /** Render the pickup marker as the pulsing UserLocationMarker dot instead of the default pin (used by the customer's live tracking screen) */
   showPickupAsUserLocation?: boolean;
 

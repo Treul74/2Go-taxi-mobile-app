@@ -63,6 +63,8 @@
 
 import { calculateDistanceMeters } from '@/lib/distance';
 import { normalizeHeading, shortestRotation } from '@/lib/mapAnimation';
+import { confirmBackgroundLocationDisclosure } from '@/lib/locationDisclosure';
+import { perfMark, perfStart } from '@/lib/perfTrace';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
@@ -91,6 +93,8 @@ export interface GPSPermissionStatus {
   backgroundGranted: boolean;
   /** Whether the OS will still show a permission prompt on the next request (false once the user has permanently denied it). */
   canAskAgain: boolean;
+  /** False when only approximate location was granted (Android "Approximate", iOS "Precise: Off"). True when precise, or when the platform doesn't say. */
+  preciseGranted: boolean;
 }
 
 export type GPSFixListener = (fix: GPSFix) => void;
@@ -373,6 +377,8 @@ let consumerCount = 0;
 /** Best-effort device-capability guess, refreshed once per `start()`, not per-fix — see `GPSProviderGuess`. */
 let lastProviderGuess: GPSProviderGuess = 'unknown';
 let lastKnownPermissionStatus: GPSPermissionStatus | null = null;
+/** A foreground start that failed only for lack of permission/location services — retried by `resumePendingStartIfAllowed` once access is granted. */
+let pendingStart: { mode: GPSTrackingMode; profile: GPSProfile } | null = null;
 
 let acceptedFixCount = 0;
 let rejectedFixCount = 0;
@@ -615,7 +621,20 @@ function processRawFix(location: Location.LocationObject): GPSFix | null {
   };
 }
 
-/** A lighter-weight path for one-shot reads (`getCurrentFix`) — reuses `scoreFixQuality` (no duplicated scoring) but deliberately does NOT touch the continuous watcher's smoothing/previous-fix state, so a one-off "recenter" read can never perturb the live bearing-smoothing stream. */
+/**
+ * A lighter-weight path for one-shot reads (`getCurrentFix`) — reuses
+ * `scoreFixQuality` (no duplicated scoring) but deliberately does NOT touch
+ * the continuous watcher's smoothing/previous-fix state, so a one-off
+ * "recenter" read can never perturb the live bearing-smoothing stream.
+ *
+ * Unlike the continuous watcher, this never drops a fix for poor accuracy:
+ * `scoreFixQuality`'s hard-reject gate exists to keep jittery/bad fixes out
+ * of a live navigation stream, which doesn't apply to a single manual
+ * "use my location" tap — a weak-but-real fix there is still far more
+ * useful than the "location unavailable" error a `null` would cause. A
+ * rejected result is reported as `POOR` instead (never `REJECTED` — see
+ * `GPSFix.quality`'s contract in types.ts).
+ */
 function scoreOneShotFix(location: Location.LocationObject, profile: ProfileOptions): GPSFix | null {
   const { latitude, longitude, accuracy, heading, speed } = location.coords;
   const ageMs = Math.max(0, Date.now() - location.timestamp);
@@ -630,10 +649,6 @@ function scoreOneShotFix(location: Location.LocationObject, profile: ProfileOpti
     headingDeltaDegrees: null,
   });
 
-  if (scoreResult.rejected) {
-    rejectedFixCount += 1;
-    return null;
-  }
   acceptedFixCount += 1;
   recordAccuracySample(accuracy ?? null);
 
@@ -643,9 +658,12 @@ function scoreOneShotFix(location: Location.LocationObject, profile: ProfileOpti
     speed: speed != null && speed >= 0 ? speed : undefined,
     accuracy: accuracy ?? undefined,
     timestamp: location.timestamp,
-    quality: scoreResult.quality,
+    quality: scoreResult.rejected ? 'POOR' : scoreResult.quality,
   };
 }
+
+/** Dev timing only: set on each (re)start, cleared by the first accepted fix. */
+let awaitingFirstFix = false;
 
 function handleRawLocation(location: Location.LocationObject): void {
   const startedAt = Date.now();
@@ -653,6 +671,12 @@ function handleRawLocation(location: Location.LocationObject): void {
   lastUpdateDurationMs = Date.now() - startedAt;
 
   if (!fix) return; // filtered out — bad accuracy, implausible glitch, or otherwise scored REJECTED
+
+  // Dev-only timing: first accepted fix after a (re)start. Observation only.
+  if (awaitingFirstFix) {
+    awaitingFirstFix = false;
+    perfMark('gps', 'first_fix', fix.accuracy != null ? `±${Math.round(fix.accuracy)}m` : undefined);
+  }
 
   const previousHeading = lastFix?.heading;
   const previousSpeed = lastFix?.speed;
@@ -699,8 +723,15 @@ function permissionStatusEquals(a: GPSPermissionStatus, b: GPSPermissionStatus):
     a.servicesEnabled === b.servicesEnabled &&
     a.foregroundGranted === b.foregroundGranted &&
     a.backgroundGranted === b.backgroundGranted &&
-    a.canAskAgain === b.canAskAgain
+    a.canAskAgain === b.canAskAgain &&
+    a.preciseGranted === b.preciseGranted
   );
+}
+
+function isPreciseGranted(response: Location.LocationPermissionResponse): boolean {
+  if (response.android) return response.android.accuracy === 'fine';
+  if (response.ios) return response.ios.accuracy === 'full';
+  return true;
 }
 
 function updatePermissionStatus(next: GPSPermissionStatus): void {
@@ -709,6 +740,7 @@ function updatePermissionStatus(next: GPSPermissionStatus): void {
   if (changed) {
     emit('PERMISSION_CHANGED', next);
   }
+  resumePendingStartIfAllowed(next);
 }
 
 /** Read-only snapshot of current permission/service state — does not prompt the user. */
@@ -723,9 +755,55 @@ export async function checkPermissions(): Promise<GPSPermissionStatus> {
     foregroundGranted: foreground.status === Location.PermissionStatus.GRANTED,
     backgroundGranted: background?.status === Location.PermissionStatus.GRANTED,
     canAskAgain: foreground.canAskAgain,
+    preciseGranted: isPreciseGranted(foreground),
   };
   updatePermissionStatus(result);
   return result;
+}
+
+/**
+ * Asks the OS to switch device location on. Android: Google Play Services'
+ * own "Turn on location" dialog (the user confirms it; nothing changes
+ * silently). Throws if the user declines or Play Services can't show it —
+ * callers fall back to opening the system Location settings. Not available
+ * on iOS (there is no in-app prompt for Location Services).
+ */
+export async function requestLocationServices(): Promise<void> {
+  if (Platform.OS !== 'android') {
+    throw new GPSManagerError('Location services can only be enabled from Settings on this platform.', 'SERVICES_DISABLED');
+  }
+  await Location.enableNetworkProviderAsync();
+}
+
+/**
+ * Foreground start check that never prompts. The native permission dialog
+ * is shown only from a user action (LocationPermissionBanner's button, or a
+ * "use my location"/recenter tap via `getCurrentFix`) — never as a side
+ * effect of a screen mounting. Throws the same errors `requestPermissions`
+ * does, so existing callers' error handling is unchanged.
+ */
+async function ensureForegroundAccess(): Promise<void> {
+  const status = await checkPermissions();
+  if (!status.servicesEnabled) {
+    throw new GPSManagerError('Location services are disabled at the OS level.', 'SERVICES_DISABLED');
+  }
+  if (!status.foregroundGranted) {
+    throw new GPSManagerError('Foreground location permission has not been granted.', 'PERMISSION_DENIED');
+  }
+}
+
+/**
+ * Restarts a foreground `start()` that failed only because location wasn't
+ * available yet (permission missing or device location off), once it is —
+ * so screens that already called `acquire()` start receiving fixes without
+ * remounting. Reuses the same single watcher; never adds a subscription.
+ */
+function resumePendingStartIfAllowed(status: GPSPermissionStatus): void {
+  if (!pendingStart || consumerCount === 0) return;
+  if (!status.foregroundGranted || !status.servicesEnabled) return;
+  const { mode, profile } = pendingStart;
+  pendingStart = null;
+  void start(mode, profile).catch(() => undefined);
 }
 
 /**
@@ -749,6 +827,7 @@ export async function requestPermissions(requestedMode: GPSTrackingMode): Promis
       foregroundGranted: false,
       backgroundGranted: false,
       canAskAgain: foreground.canAskAgain,
+      preciseGranted: false,
     };
     updatePermissionStatus(result);
     throw new GPSManagerError('Foreground location permission was denied.', 'PERMISSION_DENIED');
@@ -756,7 +835,16 @@ export async function requestPermissions(requestedMode: GPSTrackingMode): Promis
 
   let backgroundGranted = false;
   if (mode === 'background') {
-    const background = await Location.requestBackgroundPermissionsAsync();
+    // Google Play requires an in-app disclosure with explicit consent before
+    // the Android background-location prompt. Skipped when already granted.
+    const existing = await Location.getBackgroundPermissionsAsync();
+    const consented =
+      existing.status === Location.PermissionStatus.GRANTED ||
+      Platform.OS !== 'android' ||
+      (await confirmBackgroundLocationDisclosure());
+    const background = consented
+      ? await Location.requestBackgroundPermissionsAsync()
+      : existing;
     backgroundGranted = background.status === Location.PermissionStatus.GRANTED;
     if (!backgroundGranted) {
       const result: GPSPermissionStatus = {
@@ -764,6 +852,7 @@ export async function requestPermissions(requestedMode: GPSTrackingMode): Promis
         foregroundGranted: true,
         backgroundGranted: false,
         canAskAgain: foreground.canAskAgain,
+        preciseGranted: isPreciseGranted(foreground),
       };
       updatePermissionStatus(result);
       throw new GPSManagerError('Background location permission was denied.', 'PERMISSION_DENIED');
@@ -775,6 +864,7 @@ export async function requestPermissions(requestedMode: GPSTrackingMode): Promis
     foregroundGranted: true,
     backgroundGranted,
     canAskAgain: foreground.canAskAgain,
+    preciseGranted: isPreciseGranted(foreground),
   };
   updatePermissionStatus(result);
   return result;
@@ -815,9 +905,11 @@ async function teardownSubscription(): Promise<void> {
 /**
  * Starts the single GPS watcher in `mode` using `profile`'s accuracy/interval
  * settings. If a watcher is already running (any mode/profile), it is
- * stopped first — there is never more than one live subscription. Requests
- * whatever permissions `mode` requires before starting; throws
- * `GPSManagerError` if they're denied or the platform call fails.
+ * stopped first — there is never more than one live subscription. Foreground
+ * mode only *checks* permission (never prompts — the prompt belongs to a user
+ * action, see `ensureForegroundAccess`) and is retried automatically once
+ * access is granted; background mode still requests what it needs. Throws
+ * `GPSManagerError` if access is missing or the platform call fails.
  *
  * A no-op (avoids an unnecessary stop/start cycle — Task 2) if tracking is
  * already active with the exact same `mode`+`profile`, unless `force` is set
@@ -833,18 +925,31 @@ async function performStart(requestedMode: GPSTrackingMode, profile: GPSProfile,
     return;
   }
 
-  await requestPermissions(mode);
+  if (mode === 'foreground') {
+    try {
+      await ensureForegroundAccess();
+    } catch (error) {
+      pendingStart = { mode, profile };
+      throw error;
+    }
+  } else {
+    await requestPermissions(mode);
+  }
+  pendingStart = null;
   await teardownSubscription();
   await refreshProviderGuess();
 
   trackingState = 'starting';
   setStatus('acquiring');
+  awaitingFirstFix = true;
+  perfStart('gps');
 
   // Immediately try to fetch last known position for a temporary approximate fix
   Location.getLastKnownPositionAsync().then((loc) => {
     if (loc && trackingState === 'starting' && currentStatus === 'acquiring') {
       const fix = scoreOneShotFix(loc, PROFILE_OPTIONS[profile]);
       if (fix) {
+        perfMark('gps', 'approximate_fix');
         fix.isApproximate = true;
         fix.quality = 'POOR'; // Force it to poor so it's treated as a fallback
         // Do NOT update lastFix or emit the authoritative LOCATION_UPDATED events.
@@ -933,6 +1038,7 @@ export function stop(): Promise<void> {
  */
 async function performStop(resetConsumers: boolean): Promise<void> {
   const wasBackground = activeMode === 'background' && trackingState === 'tracking';
+  pendingStart = null;
   await teardownSubscription();
 
   activeMode = null;
@@ -1054,6 +1160,7 @@ export function release(): void {
     // Re-check inside the queue: a screen transition often releases the old
     // consumer and acquires the new one back-to-back, in which case the
     // watcher must stay up instead of being stopped and restarted.
+    pendingStart = null;
     void enqueue(async () => {
       if (consumerCount === 0) await performStop(false);
     });
@@ -1069,7 +1176,13 @@ export function release(): void {
  * that don't want a standing subscription. Does not touch `mode`/`profile`/
  * the continuous watcher in any way — safe to call regardless of whether
  * `start()`/`acquire()` tracking is active elsewhere. Falls back to the last
- * known device fix if a fresh read fails (e.g. `Accuracy.High` unsatisfied).
+ * known device fix if a fresh read fails (e.g. `Accuracy.High` unsatisfied),
+ * and, if even that is unavailable (e.g. a cold emulator with no cached OS
+ * position yet), to the continuous watcher's own last accepted fix
+ * (`lastFix`) if one is already flowing — common on a driver's dashboard,
+ * where tracking is already active whenever the driver is online, so a
+ * "recenter" tap would otherwise fail despite a perfectly good fix already
+ * being known.
  */
 export async function getCurrentFix(profile: GPSProfile = 'customerBalanced'): Promise<GPSFix | null> {
   await requestPermissions('foreground');
@@ -1081,13 +1194,13 @@ export async function getCurrentFix(profile: GPSProfile = 'customerBalanced'): P
   } catch {
     raw = await Location.getLastKnownPositionAsync().catch(() => null);
   }
-  if (!raw) return null;
+  if (!raw) return lastFix;
 
   const fix = scoreOneShotFix(raw, options);
   if (fix) {
     emit('LOCATION_UPDATED', { fix });
   }
-  return fix;
+  return fix ?? lastFix;
 }
 
 // ---------------------------------------------------------------------------

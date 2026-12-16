@@ -42,7 +42,7 @@
 import type { Location } from '@/types';
 import { decode } from '@googlemaps/polyline-codec';
 import { getAllRoutes, getDirections, type DirectionResult, type DirectionsOptions } from '@/lib/google';
-import { snapToPath } from '@/lib/routeSnapping';
+import { joinStepPaths, snapToPath } from '@/lib/routeSnapping';
 import { distanceFromPath, distanceMeters, hasMovedSignificantly } from './NavigationMath';
 import type { LatLng, RouteData, RouteProgress, RouteStep } from './types';
 
@@ -160,6 +160,7 @@ function toRouteData(origin: LatLng, destination: LatLng, result: DirectionResul
   return {
     id: generateRouteId(),
     path: result.coordinates,
+    matchingPath: joinStepPaths(steps.map((step) => step.path), result.coordinates),
     steps,
     distanceMeters: result.distance.value,
     durationSeconds: result.duration.value,
@@ -324,8 +325,9 @@ function findActiveStepIndex(steps: RouteStep[], traveledMeters: number): number
  * ```
  */
 export function computeRouteProgress(position: LatLng, route: RouteData): RouteProgress {
-  const snapped = snapToPath(position, route.path);
-  const traveledMeters = snapped ? metersAlongPath(route.path, snapped.segmentIndex, snapped.position) : 0;
+  const path = routeMatchingPath(route);
+  const snapped = snapToPath(position, path);
+  const traveledMeters = snapped ? metersAlongPath(path, snapped.segmentIndex, snapped.position) : 0;
 
   const distanceRemainingMeters = Math.max(0, route.distanceMeters - traveledMeters);
   const fractionComplete = route.distanceMeters === 0 ? 1 : Math.min(1, Math.max(0, traveledMeters / route.distanceMeters));
@@ -344,6 +346,17 @@ export function computeRouteProgress(position: LatLng, route: RouteData): RouteP
 // ---------------------------------------------------------------------------
 // Public API — road snapping
 // ---------------------------------------------------------------------------
+
+/**
+ * The path road matching, route progress and off-route checks run against:
+ * the detailed step-joined `matchingPath` when the route has one, otherwise
+ * the overview `path` (routes built before matchingPath existed, or by
+ * another producer).
+ */
+export function routeMatchingPath(route: RouteData): LatLng[] {
+  return route.matchingPath && route.matchingPath.length >= 2 ? route.matchingPath : route.path;
+}
+
 
 /**
  * Snaps a raw position onto the active route's own path (Bible: "Snap to

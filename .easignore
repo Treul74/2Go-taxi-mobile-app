@@ -102,3 +102,8 @@ scripts/
 # Git
 .git/
 .gitattributes
+
+# Local scratch files and tool config
+*_tmp.txt
+.mcp.json
+.env.example

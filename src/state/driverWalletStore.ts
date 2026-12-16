@@ -1,4 +1,9 @@
-import { fetchDriverWallet } from '@/features/driver/services/wallet';
+import {
+  fetchDriverWallet,
+  lusakaDateKey,
+  lusakaTodayKey,
+  lusakaWeekStartKey,
+} from '@/features/driver/services/wallet';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
@@ -23,142 +28,138 @@ export interface TripReceipt {
 }
 
 interface WalletState {
-    // Financials
+    // Service credits -- what the server charges service fees against, never
+    // trip earnings or cash in hand.
     availableBalance: number;
+    /** From the backend's get_minimum_service_credit_balance(), never hardcoded. */
+    minimumBalance: number;
+
+    // Earnings -- the driver's gross trip earnings (passenger fare), from
+    // completed orders, never net of the service fee.
     todayEarnings: number;
     weekEarnings: number;
-
-    // Stats
     totalTripsToday: number;
+    totalTripsWeek: number;
+    /** Lusaka-local calendar date (YYYY-MM-DD) -> total fare that day, for the last 7 days. */
+    dailyEarnings: Record<string, number>;
 
-    // History
+    // Recent completed trips, newest first.
     transactions: TripReceipt[];
 
-    // Actions
-    addTransaction: (receipt: TripReceipt) => void;
-    resetDailyStats: () => void; // Call this on new day
-    reset: () => void; // Clear all data
-    withdraw: (amount: number) => boolean;
-    // Syncs balance/earnings/transactions from the InsForge wallet ledger
-    // (drivers.wallet_balance + wallet_transactions), the source of truth
-    // once a trip actually completes against the backend.
+    // Load state -- lets the UI tell "still loading" apart from "genuinely
+    // zero" and from "failed to load".
+    isLoading: boolean;
+    hasLoaded: boolean;
+    hasError: boolean;
+
+    reset: () => void; // Clear all data (logout)
+    // Syncs balance/minimum/earnings/transactions from InsForge (drivers.service_credit_balance,
+    // get_minimum_service_credit_balance(), and completed orders) -- the source of truth.
     fetchWallet: () => Promise<void>;
 }
 
+const initialWalletData = {
+    availableBalance: 0,
+    minimumBalance: 0,
+    todayEarnings: 0,
+    weekEarnings: 0,
+    totalTripsToday: 0,
+    totalTripsWeek: 0,
+    dailyEarnings: {} as Record<string, number>,
+    transactions: [] as TripReceipt[],
+};
+
 export const useDriverWalletStore = create<WalletState>()(
     persist(
-        (set, get) => ({
-            availableBalance: 0,
-            todayEarnings: 0,
-            weekEarnings: 0,
-            totalTripsToday: 0,
-            transactions: [],
-
-            addTransaction: (receipt) => {
-                set((state) => ({
-                    availableBalance: state.availableBalance + receipt.totalFare,
-                    todayEarnings: state.todayEarnings + receipt.totalFare,
-                    weekEarnings: state.weekEarnings + receipt.totalFare,
-                    totalTripsToday: state.totalTripsToday + 1,
-                    transactions: [receipt, ...state.transactions].slice(0, 50), // Keep last 50
-                }));
-            },
-
-            resetDailyStats: () => {
-                // Logic to verify if it's actually a new day could be added here or externally
-                set({
-                    todayEarnings: 0,
-                    totalTripsToday: 0,
-                });
-            },
+        (set) => ({
+            ...initialWalletData,
+            isLoading: false,
+            hasLoaded: false,
+            hasError: false,
 
             reset: () => {
-                set({
-                    availableBalance: 0,
-                    todayEarnings: 0,
-                    weekEarnings: 0,
-                    totalTripsToday: 0,
-                    transactions: [],
-                });
-            },
-
-            withdraw: (amount) => {
-                const { availableBalance } = get();
-                if (availableBalance >= amount) {
-                    set((state) => ({
-                        availableBalance: state.availableBalance - amount,
-                    }));
-                    return true;
-                }
-                return false;
+                set({ ...initialWalletData, isLoading: false, hasLoaded: false, hasError: false });
             },
 
             fetchWallet: async () => {
+                set({ isLoading: true });
+
                 const wallet = await fetchDriverWallet();
-                if (!wallet) return;
+                if (!wallet) {
+                    set({ isLoading: false, hasLoaded: true, hasError: true });
+                    return;
+                }
 
-                const now = new Date();
-                const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-                const startOfWeek = new Date(startOfToday.getTime() - 6 * 24 * 60 * 60 * 1000);
+                const dailyEarnings: Record<string, number> = {};
+                for (const trip of wallet.completedTrips) {
+                    const key = lusakaDateKey(new Date(trip.completed_at));
+                    dailyEarnings[key] = (dailyEarnings[key] ?? 0) + (Number(trip.fare_amount) || 0);
+                }
 
-                let todayEarnings = 0;
-                let weekEarnings = 0;
+                const todayKey = lusakaTodayKey();
+                const weekStartKey = lusakaWeekStartKey();
+
+                const todayEarnings = dailyEarnings[todayKey] ?? 0;
                 let totalTripsToday = 0;
-                const transactions: TripReceipt[] = [];
-
-                for (const tx of wallet.transactions) {
-                    const amount = Number(tx.amount) || 0;
-                    const createdAt = new Date(tx.created_at);
-                    if (createdAt >= startOfToday) todayEarnings += amount;
-                    if (createdAt >= startOfWeek) weekEarnings += amount;
-
-                    if (tx.type === 'trip_earning') {
-                        if (createdAt >= startOfToday) totalTripsToday += 1;
-                        // wallet_transactions has no trip detail (customer, addresses,
-                        // fare breakdown) -- only amount/timestamp, which is all
-                        // WalletScreen's earnings calendar actually reads.
-                        transactions.push({
-                            id: tx.id,
-                            tripId: tx.order_id ?? tx.id,
-                            customerName: '',
-                            pickupAddress: '',
-                            destinationAddress: '',
-                            distance: 0,
-                            duration: 0,
-                            totalFare: amount,
-                            timestamp: tx.created_at,
-                            breakdown: { baseFare: 0, distanceFare: 0, timeFare: 0, waitingFare: 0 },
-                        });
+                let totalTripsWeek = 0;
+                let weekEarnings = 0;
+                for (const trip of wallet.completedTrips) {
+                    const key = lusakaDateKey(new Date(trip.completed_at));
+                    if (key === todayKey) totalTripsToday += 1;
+                    if (key >= weekStartKey) {
+                        totalTripsWeek += 1;
+                        weekEarnings += Number(trip.fare_amount) || 0;
                     }
                 }
 
+                const transactions: TripReceipt[] = wallet.completedTrips.map((trip) => ({
+                    id: trip.id,
+                    tripId: trip.id,
+                    customerName: '',
+                    pickupAddress: '',
+                    destinationAddress: trip.dropoff_address ?? '',
+                    distance: 0,
+                    duration: 0,
+                    totalFare: Number(trip.fare_amount) || 0,
+                    timestamp: trip.completed_at,
+                    breakdown: { baseFare: 0, distanceFare: 0, timeFare: 0, waitingFare: 0 },
+                }));
+
                 set({
-                    availableBalance: wallet.balance,
+                    availableBalance: wallet.serviceCreditBalance,
+                    minimumBalance: wallet.minimumBalance,
                     todayEarnings,
                     weekEarnings,
                     totalTripsToday,
+                    totalTripsWeek,
+                    dailyEarnings,
                     transactions,
+                    isLoading: false,
+                    hasLoaded: true,
+                    hasError: false,
                 });
             },
         }),
         {
             name: 'driver-wallet-storage',
             storage: createJSONStorage(() => AsyncStorage),
-            version: 1,
-            migrate: (persistedState: any, version: number) => {
-                if (version === 0) {
-                    if (persistedState.transactions && Array.isArray(persistedState.transactions)) {
-                        persistedState.transactions = persistedState.transactions.map((tx: any) => {
-                            if ('passengerName' in tx) {
-                                const { passengerName, ...rest } = tx;
-                                return { ...rest, customerName: passengerName };
-                            }
-                            return tx;
-                        });
-                    }
-                }
-                return persistedState as WalletState;
-            },
+            // v1 persisted availableBalance sourced from drivers.total_earnings and
+            // transactions from earnings_transactions -- different semantics than
+            // this version's service-credit balance / fare-sourced earnings, so
+            // the old cache is discarded rather than reinterpreted.
+            version: 2,
+            partialize: (state) => ({
+                availableBalance: state.availableBalance,
+                minimumBalance: state.minimumBalance,
+                todayEarnings: state.todayEarnings,
+                weekEarnings: state.weekEarnings,
+                totalTripsToday: state.totalTripsToday,
+                totalTripsWeek: state.totalTripsWeek,
+                dailyEarnings: state.dailyEarnings,
+                transactions: state.transactions,
+            }),
+            migrate: () =>
+                ({ ...initialWalletData, isLoading: false, hasLoaded: false, hasError: false }) as WalletState,
         }
     )
 );

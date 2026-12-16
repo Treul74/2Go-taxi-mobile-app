@@ -1,7 +1,9 @@
-import { Chip, SkeletonBox } from '@/components/ui';
+import { Card, Chip, SkeletonBox } from '@/components/ui';
+import { colors } from '@/constants/theme';
 import { SegmentedControl } from '../components';
-import { useRideStore } from '@/state';
-import type { RideHistoryStatus } from '@/features/customer/types';
+import { useDeliveryStore, useRideStore } from '@/state';
+import type { RideHistoryItem, RideHistoryStatus } from '@/features/customer/types';
+import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StatusBar, Text, View } from 'react-native';
@@ -10,8 +12,25 @@ import { RideListItem } from './components';
 
 type TabKey = 'upcoming' | 'past';
 
+const STATUS_LABEL: Record<string, string> = {
+  pending: 'Finding a courier',
+  accepted: 'Courier assigned',
+  in_progress: 'On the way',
+};
+
+/** "2m ago" / "1h ago" / "3d ago" — for the active-delivery banner's "last checked" note, never implying this is live data. */
+function relativeTime(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
 /**
- * Activity screen showing ride history
+ * Activity screen showing ride + delivery history
  * Tabs: Upcoming / Past with status filters
  */
 export function ActivityScreen() {
@@ -22,16 +41,53 @@ export function ActivityScreen() {
   const isLoadingMoreHistory = useRideStore((state) => state.isLoadingMoreHistory);
   const loadMoreRideHistory = useRideStore((state) => state.loadMoreRideHistory);
 
+  // Delivery's own history + active-order pointer — a separate store slice
+  // (deliveryStore owns the Delivery domain; see AGENTS.md's one-store-per-
+  // domain rule), merged with Taxi's rideHistory only for display below.
+  const deliveryHistory = useDeliveryStore((state) => state.deliveryHistory);
+  const isLoadingDeliveryHistory = useDeliveryStore((state) => state.isLoadingDeliveryHistory);
+  const fetchDeliveryHistory = useDeliveryStore((state) => state.fetchDeliveryHistory);
+  const deliveryHistoryHasMore = useDeliveryStore((state) => state.deliveryHistoryHasMore);
+  const isLoadingMoreDeliveryHistory = useDeliveryStore((state) => state.isLoadingMoreDeliveryHistory);
+  const loadMoreDeliveryHistory = useDeliveryStore((state) => state.loadMoreDeliveryHistory);
+  const activeDelivery = useDeliveryStore((state) => state.activeDelivery);
+
   const [activeTab, setActiveTab] = useState<TabKey>('upcoming');
   const [selectedFilter, setSelectedFilter] = useState<RideHistoryStatus | 'all'>('all');
 
-  // Fetch the customer's real ride history from InsForge on mount and every
-  // time this tab regains focus, so it never shows stale/mock data.
+  // Fetch the customer's real ride + delivery history from InsForge on
+  // mount and every time this tab regains focus (each call is itself cache-
+  // gated, so a focus re-fire within the TTL never reaches the network) --
+  // never stale/mock data, never a continuous/background fetch. The
+  // active-delivery banner below reads deliveryStore.activeDelivery
+  // directly -- purely local, no fetch of its own.
   useFocusEffect(
     useCallback(() => {
       fetchRideHistory();
-    }, [fetchRideHistory])
+      fetchDeliveryHistory();
+    }, [fetchRideHistory, fetchDeliveryHistory])
   );
+
+  // Combined, date-sorted view of both services' history -- each item
+  // already carries its own `mode`, so RideListItem (and this screen's own
+  // status/tab filters) distinguish them without any extra bookkeeping here.
+  const combinedHistory = useMemo<RideHistoryItem[]>(
+    () => [...rideHistory, ...deliveryHistory].sort((a, b) => b.date.getTime() - a.date.getTime()),
+    [rideHistory, deliveryHistory]
+  );
+  const isLoadingAnyHistory = isLoadingHistory || isLoadingDeliveryHistory;
+  const anyHistoryHasMore = historyHasMore || deliveryHistoryHasMore;
+  const isLoadingMoreAny = isLoadingMoreHistory || isLoadingMoreDeliveryHistory;
+
+  const handleLoadMore = useCallback(() => {
+    if (historyHasMore) loadMoreRideHistory();
+    if (deliveryHistoryHasMore) loadMoreDeliveryHistory();
+  }, [historyHasMore, deliveryHistoryHasMore, loadMoreRideHistory, loadMoreDeliveryHistory]);
+
+  const handleTrackActiveDelivery = useCallback(() => {
+    if (!activeDelivery) return;
+    router.push({ pathname: '/(customer)/delivery/track', params: { orderId: activeDelivery.orderId } });
+  }, [activeDelivery]);
 
   // Tab segments
   const tabs = [
@@ -49,32 +105,39 @@ export function ActivityScreen() {
   
   // Filter rides based on tab and filter
   const filteredRides = useMemo(() => {
-    let rides = rideHistory;
-    
+    let rides = combinedHistory;
+
     // Filter by tab
     if (activeTab === 'upcoming') {
       rides = rides.filter((r) => r.status === 'scheduled');
     } else {
       rides = rides.filter((r) => r.status !== 'scheduled');
     }
-    
+
     // Filter by status (only for past tab)
     if (activeTab === 'past' && selectedFilter !== 'all') {
       rides = rides.filter((r) => r.status === selectedFilter);
     }
-    
+
     return rides;
-  }, [rideHistory, activeTab, selectedFilter]);
-  
-  // Handle ride press
+  }, [combinedHistory, activeTab, selectedFilter]);
+
+  // Handle ride press — a delivery item opens Track Delivery (doubling as
+  // "Order Details" for a finished order, see DeliveryTrackScreen's own doc
+  // comment); a Taxi ride keeps its existing details route untouched.
   const handleRidePress = (id: string) => {
-    router.push(`/ride/${id}`);
+    const item = combinedHistory.find((r) => r.id === id);
+    if (item?.mode === 'delivery') {
+      router.push({ pathname: '/(customer)/delivery/track', params: { orderId: id } });
+    } else {
+      router.push(`/ride/${id}`);
+    }
   };
-  
+
   return (
     <View className="flex-1 bg-background">
       <StatusBar barStyle="dark-content" />
-      
+
       <SafeAreaView className="flex-1" edges={['top']}>
         {/* Header */}
         <View className="px-5 pt-4 pb-2">
@@ -82,10 +145,35 @@ export function ActivityScreen() {
             Activity
           </Text>
           <Text className="text-secondary text-sm mt-1">
-            Your ride history and upcoming trips
+            Your ride and delivery history
           </Text>
         </View>
-        
+
+        {/* Active delivery — a locally-persisted pointer only (see
+            deliveryStore.ActiveDeliveryRef); never auto-fetched or
+            auto-opened. Its own sibling surface, flat, no nested card. */}
+        {activeDelivery && (
+          <View className="mx-5 mb-1 bg-white border border-gray-200 rounded-3xl px-4 py-3 flex-row items-center">
+            <View className="w-11 h-11 rounded-2xl bg-background items-center justify-center">
+              <Ionicons name="cube-outline" size={20} color={colors.accent} />
+            </View>
+            <View className="flex-1 ml-3">
+              <Text className="text-primary font-semibold text-sm">
+                Active delivery · #2GO-{activeDelivery.orderNumber}
+              </Text>
+              <Text className="text-secondary text-xs mt-0.5">
+                {STATUS_LABEL[activeDelivery.status] ?? activeDelivery.status} · last checked {relativeTime(activeDelivery.savedAt)}
+              </Text>
+            </View>
+            <Pressable
+              onPress={handleTrackActiveDelivery}
+              className="bg-accent rounded-full px-4 py-2"
+            >
+              <Text className="text-white font-semibold text-xs">Track</Text>
+            </Pressable>
+          </View>
+        )}
+
         {/* Tabs */}
         <View className="px-5 py-4">
           <SegmentedControl
@@ -94,7 +182,7 @@ export function ActivityScreen() {
             onChange={(key) => setActiveTab(key as TabKey)}
           />
         </View>
-        
+
         {/* Filters (only for past tab) */}
         {activeTab === 'past' && (
           <View className="px-5 mb-3">
@@ -111,14 +199,14 @@ export function ActivityScreen() {
             </View>
           </View>
         )}
-        
+
         {/* Ride list */}
         <ScrollView
           className="flex-1 px-5"
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: 120 }}
         >
-          {isLoadingHistory ? (
+          {isLoadingAnyHistory && combinedHistory.length === 0 ? (
             <>
               {[0, 1, 2].map((i) => (
                 <View key={i} className="mb-3">
@@ -130,39 +218,42 @@ export function ActivityScreen() {
             <View className="items-center py-16">
               <View className="w-20 h-20 rounded-full bg-gray-100 items-center justify-center mb-4">
                 <Text className="text-4xl">
-                  {rideHistory.length === 0 ? '🚗' : activeTab === 'upcoming' ? '📅' : '🚗'}
+                  {combinedHistory.length === 0 ? '🚗' : activeTab === 'upcoming' ? '📅' : '🚗'}
                 </Text>
               </View>
               <Text className="text-primary font-semibold text-lg">
-                {rideHistory.length === 0
-                  ? 'No rides yet'
+                {combinedHistory.length === 0
+                  ? 'No trips yet'
                   : activeTab === 'upcoming'
                     ? 'No scheduled rides'
-                    : 'No ride history'
+                    : 'No history'
                 }
               </Text>
               <Text className="text-secondary text-sm text-center mt-2 px-8">
-                {rideHistory.length === 0
-                  ? 'Your ride history will appear here once you take your first trip'
+                {combinedHistory.length === 0
+                  ? 'Your ride and delivery history will appear here once you take your first trip'
                   : activeTab === 'upcoming'
                     ? 'Schedule a ride for later and it will appear here'
-                    : 'Your completed and cancelled rides will appear here'
+                    : 'Your completed and cancelled rides and deliveries will appear here'
                 }
               </Text>
             </View>
           ) : (
-            filteredRides.map((ride) => (
-              <RideListItem
-                key={ride.id}
-                ride={ride}
-                onPress={handleRidePress}
-              />
-            ))
+            <Card padding="none" variant="outlined">
+              {filteredRides.map((ride, index) => (
+                <RideListItem
+                  key={ride.id}
+                  ride={ride}
+                  onPress={handleRidePress}
+                  isFirst={index === 0}
+                />
+              ))}
+            </Card>
           )}
-          {!isLoadingHistory && historyHasMore && filteredRides.length > 0 && (
-            <Pressable onPress={loadMoreRideHistory} className="items-center py-4">
+          {!isLoadingAnyHistory && anyHistoryHasMore && filteredRides.length > 0 && (
+            <Pressable onPress={handleLoadMore} className="items-center py-4">
               <Text className="text-accent font-semibold">
-                {isLoadingMoreHistory ? 'Loading…' : 'Load more rides'}
+                {isLoadingMoreAny ? 'Loading…' : 'Load more'}
               </Text>
             </Pressable>
           )}

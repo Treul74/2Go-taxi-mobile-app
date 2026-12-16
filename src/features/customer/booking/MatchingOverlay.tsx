@@ -7,7 +7,8 @@ import { useRideStore } from '@/state';
 import type { Location } from '@/types';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Dimensions, Pressable, Text, View } from 'react-native';
+import { colors } from '@/constants/theme';
+import { ActivityIndicator, Dimensions, Pressable, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -49,9 +50,14 @@ function formatCountdown(totalSeconds: number): string {
  * Auto-advances from searching -> expanded after AUTO_EXPAND_SECONDS.
  */
 export function MatchingOverlay({ onCancel, onPhaseChange }: MatchingOverlayProps) {
-  const { pickup, setPickup, orderId } = useRideStore(
-    useShallow((s) => ({ pickup: s.pickup, setPickup: s.setPickup, orderId: s.orderId })),
+  const { pickup, setPickup, orderId, dispatchNotice } = useRideStore(
+    useShallow((s) => ({ pickup: s.pickup, setPickup: s.setPickup, orderId: s.orderId, dispatchNotice: s.dispatchNotice })),
   );
+  // The assigned driver cancelled and the server is offering the ride to the
+  // next driver (rideStore.applyOrderUpdate sets this).
+  const driverCancelled = dispatchNotice === 'driver_cancelled';
+  // requestRide() shows this overlay before the order insert returns.
+  const isSubmitting = !orderId;
   const { location: currentLocation } = useCurrentLocation();
   const insets = useSafeAreaInsets();
 
@@ -209,8 +215,23 @@ export function MatchingOverlay({ onCancel, onPhaseChange }: MatchingOverlayProp
 
         {phase === 'searching' ? (
           <View className="px-6 pt-3">
-            <Text className="text-[22px] font-bold text-primary">Starting search</Text>
-            <Text className="mt-2 text-[15px] text-secondary">Assessing how long it&apos;ll take to find a car</Text>
+            {/* Status comes only from rideStore: no orderId yet = the order
+                is still being created; orderId set = it exists and dispatch
+                is searching. "Driver found" only ever appears on the trip
+                screen, once the backend reports the order accepted. */}
+            <View className="flex-row items-center">
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text className="ml-3 flex-1 text-[22px] font-bold text-primary">
+                {driverCancelled ? 'Your driver cancelled' : isSubmitting ? 'Submitting your request…' : 'Finding a driver…'}
+              </Text>
+            </View>
+            <Text className="mt-2 text-[15px] text-secondary">
+              {driverCancelled
+                ? '2Go is finding you another driver. Your fare stays the same.'
+                : isSubmitting
+                  ? 'Creating your booking.'
+                  : '2Go is searching for an available driver near your pickup point.'}
+            </Text>
 
             <View className="mt-5 flex-row gap-3">
               <Pressable className="flex-1 items-center rounded-full border-[1.5px] border-slate-200 px-0 py-3.5" onPress={() => setShowCancelConfirm(true)}>
@@ -230,6 +251,14 @@ export function MatchingOverlay({ onCancel, onPhaseChange }: MatchingOverlayProp
             <View className="mt-2.5 h-[3px] overflow-hidden rounded-[2px] bg-slate-100">
               <View className="h-full bg-accent" style={{ width: `${(countdown / EXPANDED_COUNTDOWN_SECONDS) * 100}%` }} />
             </View>
+            {driverCancelled && (
+              <View className="mt-4 flex-row items-center rounded-2xl bg-warning/10 px-4 py-3">
+                <Ionicons name="information-circle-outline" size={18} className="text-warning" />
+                <Text className="ml-2 flex-1 text-[14px] text-primary">
+                  Your driver cancelled. 2Go is finding you another driver.
+                </Text>
+              </View>
+            )}
 
             <View className="mt-5 flex-row gap-3">
               <Pressable className="flex-1 items-center rounded-full border-[1.5px] border-slate-200 px-0 py-3.5" onPress={() => setShowCancelConfirm(true)}>

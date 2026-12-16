@@ -1,7 +1,21 @@
 import { isInvalidTokenError } from '@/lib/auth';
 import { insforge } from '@/lib/insforge';
 import { useAuthStore } from '@/state/authStore';
+import { useUserStore } from '@/state/userStore';
 import { fetchCustomerAccount } from './accounts';
+
+/**
+ * The signed-in customer's id, reused from userStore (populated once at
+ * startup by loadAccounts()) instead of re-querying `customers` on every
+ * rating. Falls back to a fresh fetchCustomerAccount() lookup only when the
+ * cached id is genuinely unavailable.
+ */
+async function resolveCustomerId(): Promise<string | null> {
+  const cached = useUserStore.getState().customerAccount?.id;
+  if (cached) return cached;
+  const customer = await fetchCustomerAccount();
+  return customer?.id ?? null;
+}
 
 /**
  * Post-trip customer -> driver ratings.
@@ -17,13 +31,13 @@ export async function submitRating(
   rating: number,
   comment?: string
 ): Promise<string | null> {
-  const customer = await fetchCustomerAccount();
-  if (!customer) return 'You need to be signed in to rate this trip.';
+  const customerId = await resolveCustomerId();
+  if (!customerId) return 'You need to be signed in to rate this trip.';
 
   const payload = [
     {
       order_id: orderId,
-      customer_id: customer.id,
+      customer_id: customerId,
       driver_id: driverId,
       rating,
       comment: comment || null,

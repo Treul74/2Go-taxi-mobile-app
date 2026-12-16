@@ -34,8 +34,10 @@ yarn-error.*
 .env
 .env*.local
 
-# loca md files
+# local md files / docs
+*.md
 audit_reports/
+docs/
 prompts/
 
 # typescript
@@ -65,3 +67,6 @@ app-example
 .roo
 .trae
 .windsurf
+
+# Local MCP config (contains API keys)
+.mcp.json

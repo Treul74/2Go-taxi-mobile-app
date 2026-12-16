@@ -22,7 +22,7 @@ import type { NavigationMode } from './NavigationModes';
 export interface NavigationEventPayloadMap {
   MODE_CHANGED: { previous: NavigationMode; next: NavigationMode };
   TRANSITION_REJECTED: { from: NavigationMode; attempted: NavigationMode; reason: string };
-  /** RouteProgressTracker.checkAndReroute fetched and published a fresh route because the actor drifted off the previous one — see RouteEngine.evaluateReroute. */
+  /** RouteProgressTracker.rerouteFromRawPosition fetched and published a fresh route because OffRouteMonitor confirmed the Driver left the previous one. */
   ROUTE_RECALCULATED: { routeId: string; reason: 'off-route' };
 }
 

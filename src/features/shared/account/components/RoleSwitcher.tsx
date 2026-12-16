@@ -75,27 +75,26 @@ export function RoleSwitcher({
   // only the entry point into the application flow.
   if (!driverAccountStatus) {
     return (
-      <Pressable 
-        onPress={onStartOnboarding}
-        className="flex-row items-center bg-white px-4 py-3 rounded-3xl active:bg-gray-50"
-      >
-        <Ionicons name="car-outline" size={20} color="#26344F" />
-        <View className="ml-3 flex-1">
-          <Text className="text-primary font-medium">
-            Become a Driver
-          </Text>
-          <Text className="text-secondary text-xs mt-0.5">
-            Start earning as a driver
-          </Text>
+      <Card variant="outlined" padding="md" radius="xl" onPress={onStartOnboarding}>
+        <View className="flex-row items-center">
+          <Ionicons name="car-outline" size={20} color="#26344F" />
+          <View className="ml-3 flex-1">
+            <Text className="text-primary font-medium">
+              Become a Driver
+            </Text>
+            <Text className="text-secondary text-xs mt-0.5">
+              Start earning as a driver
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color="#7B8387" />
         </View>
-        <Ionicons name="chevron-forward" size={18} color="#7B8387" />
-      </Pressable>
+      </Card>
     );
   }
-  
+
   // Show toggle if user has both accounts
   return (
-    <Card variant="default" padding="md" radius="xl">
+    <Card variant="outlined" padding="md" radius="xl">
       <Text className="text-secondary text-xs uppercase tracking-wide mb-3">
         Switch Mode
       </Text>

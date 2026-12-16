@@ -1,7 +1,7 @@
 import { NavigationCompass, NavigationControls, NavigationMap } from '@/components/navigation';
 import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, IconButton } from '@/components/ui';
-import { CancellationModal } from '@/features/customer/trip';
+import { CancellationModal, VehicleFareRow } from '@/features/customer/trip';
 import { formatDisplayAddress } from '@/lib';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
 import { NavigationMode } from '@/navigation/NavigationEngine/NavigationModes';
@@ -12,10 +12,13 @@ import { useRideStore } from '@/state';
 import type { ActiveTrip } from '@/types';
 import type { CancellationReason } from '@/features/customer/types';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Linking, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+
+/** How long the "new driver assigned" banner stays up. */
+const NEW_DRIVER_BANNER_MS = 8000;
 
 /** The trip-lifecycle path a Customer's own local NavigationStore mode
  * machine can walk, in order — see `advanceNavigationMode` below. */
@@ -118,12 +121,20 @@ function advanceNavigationMode(
  * writes it.
  */
 export default function CustomerTripScreen() {
-  const { activeTrip, status, cancelRide, fareReceipt } = useRideStore(
-    useShallow((s) => ({ activeTrip: s.activeTrip, status: s.status, cancelRide: s.cancelRide, fareReceipt: s.fareReceipt })),
+  const { activeTrip, status, cancelRide, fareReceipt, dispatchNotice, clearDispatchNotice } = useRideStore(
+    useShallow((s) => ({ activeTrip: s.activeTrip, status: s.status, cancelRide: s.cancelRide, fareReceipt: s.fareReceipt, dispatchNotice: s.dispatchNotice, clearDispatchNotice: s.clearDispatchNotice })),
   );
   const [showCancellationModal, setShowCancellationModal] = useState(false);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+
+  // Coming back to this screen (e.g. from chat): show the booking as it is
+  // now instead of waiting for the next realtime event or poll tick.
+  useFocusEffect(
+    useCallback(() => {
+      useRideStore.getState().refreshOrder();
+    }, []),
+  );
 
   // Redirect home if there's no active trip to show (cancelled, completed,
   // or this screen was reached without an order in flight).
@@ -164,6 +175,15 @@ export default function CustomerTripScreen() {
     );
   }, [activeTrip?.driverLocation?.latitude, activeTrip?.driverLocation?.longitude, activeTrip?.driverHeading]);
 
+  // A replacement driver accepted after the first driver cancelled: show the
+  // banner for a few seconds, then clear the notice.
+  const isNewDriver = dispatchNotice === 'new_driver';
+  useEffect(() => {
+    if (!isNewDriver) return;
+    const timer = setTimeout(clearDispatchNotice, NEW_DRIVER_BANNER_MS);
+    return () => clearTimeout(timer);
+  }, [isNewDriver, clearDispatchNotice]);
+
   if (!activeTrip) {
     return null;
   }
@@ -190,8 +210,10 @@ export default function CustomerTripScreen() {
   const hasArrived = activeTrip.status === 'waiting';
   const canCancel = activeTrip.status === 'driver_assigned' || activeTrip.status === 'waiting';
 
+  // driver_assigned is only ever set from a backend 'accepted' update
+  // (rideStore.applyOrderUpdate), so "Driver found" is always backend-confirmed.
   const statusText: Record<typeof activeTrip.status, string> = {
-    driver_assigned: 'Driver is on the way',
+    driver_assigned: 'Driver found! On the way to your pickup',
     arriving: 'Driver is arriving',
     waiting: 'Driver is waiting for you',
     in_progress: 'On the way to your destination',
@@ -217,6 +239,18 @@ export default function CustomerTripScreen() {
       </View>
 
       <SafeAreaView className="flex-1" edges={['top', 'bottom']} pointerEvents="box-none">
+        {/* "New driver assigned" banner (after a driver cancellation) */}
+        {isNewDriver && !hasArrived && (
+          <View className="px-5 pt-4" pointerEvents="none">
+            <View className="bg-primary rounded-2xl px-4 py-3 shadow-card flex-row items-center">
+              <Ionicons name="swap-horizontal" size={20} color="#FFFFFF" />
+              <Text className="text-white font-bold ml-2 flex-1">
+                New driver assigned. {activeTrip.driver.name} is on the way.
+              </Text>
+            </View>
+          </View>
+        )}
+
         {/* "Driver has arrived" banner */}
         {hasArrived && (
           <View className="px-5 pt-4" pointerEvents="none">
@@ -267,22 +301,7 @@ export default function CustomerTripScreen() {
               </View>
 
               {/* Vehicle info */}
-              <View className="flex-row items-center mt-4 p-3 bg-gray-100 rounded-3xl">
-                <Ionicons name="car" size={24} color="#26344F" />
-                <View className="ml-3 flex-1">
-                  <Text className="text-primary font-semibold">
-                    {activeTrip.vehicle.color} {activeTrip.vehicle.model}
-                  </Text>
-                  <Text className="text-secondary text-sm">
-                    {activeTrip.vehicle.plate}
-                  </Text>
-                </View>
-                <View className="bg-white px-3 py-1.5 rounded-full">
-                  <Text className="text-primary font-bold">
-                    K{activeTrip.fare}
-                  </Text>
-                </View>
-              </View>
+              <VehicleFareRow vehicle={activeTrip.vehicle} fare={activeTrip.fare} />
 
               {/* Trip progress */}
               <View className="mt-4">

@@ -106,7 +106,7 @@ export function findNearbyDrivers(customerHex9: string, radius: number = 6): Dri
             id: 'current_driver',
             name: 'You (Driver)',
             phone: '+260 555 5555',
-            rating: stats.averageRating,
+            rating: stats.averageRating ?? 0,
             tripsCompleted: totalTripsToday + 1250, // Base history + today's trips
             hex9: driverHex9,
             vehicle: { model: 'Simulator Car', color: 'Ghost', plate: 'SIM 123' }

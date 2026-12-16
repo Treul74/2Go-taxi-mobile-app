@@ -78,8 +78,7 @@ export default function ChatScreen() {
   const isOnline = conversation?.isOnline ?? true;
 
   // Load history, mark the thread read, and poll every 5s while this screen
-  // is open -- realtime channels can't authorize under this SDK's server
-  // mode (see services/orders.ts), so polling is the permanent solution.
+  // is open (see messagingStore.ts CHAT_POLL_MS for the realtime notes).
   useEffect(() => {
     if (!orderId) return;
     loadMessages(orderId);
@@ -133,12 +132,23 @@ export default function ChatScreen() {
           headerTintColor: '#26344F',
           headerStyle: { backgroundColor: '#E7F1F9' },
           headerRight: () => (
-            <IconButton
-              icon="call"
-              variant="accent"
-              size="sm"
-              onPress={handleCall}
-            />
+            <View className="flex-row items-center gap-2">
+              <IconButton
+                icon="flag-outline"
+                variant="ghost"
+                size="sm"
+                accessibilityLabel={`Report ${participantName}`}
+                onPress={() =>
+                  router.push({ pathname: '/help/report', params: { topic: 'report_user', orderId } })
+                }
+              />
+              <IconButton
+                icon="call"
+                variant="accent"
+                size="sm"
+                onPress={handleCall}
+              />
+            </View>
           ),
         }}
       />

@@ -1,3 +1,4 @@
+import { colors } from '@/constants/theme';
 import { NavigationSpeedWidget } from '../components';
 import { RideActionSlider } from '@/components/ui';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,6 +19,8 @@ export interface DriverActiveTripCardProps {
     onSliderComplete: () => Promise<void> | void;
     onCallCustomer: () => void;
     onChatCustomer: () => void;
+    /** Shows a Cancel action (pickup phase only). */
+    onCancelTrip?: () => void;
     isLoadingAction?: boolean;
     onLayout?: (event: LayoutChangeEvent) => void;
 }
@@ -38,6 +41,7 @@ export function DriverActiveTripCard({
     onSliderComplete,
     onCallCustomer,
     onChatCustomer,
+    onCancelTrip,
     isLoadingAction = false,
     onLayout,
 }: DriverActiveTripCardProps) {
@@ -142,11 +146,20 @@ export function DriverActiveTripCard({
                                     <Text style={styles.actionButtonLabel}>Chat</Text>
                                 </View>
 
+                                {/* Cancel is offered only before the trip starts
+                                    (the pickup screen passes onCancelTrip; the
+                                    in-progress trip screen doesn't). */}
                                 <View style={styles.actionButtonWrap}>
-                                    <Pressable onPress={() => { }} style={styles.actionButton}>
-                                        <Ionicons name="ellipsis-vertical" size={20} color="#26344F" />
-                                    </Pressable>
-                                    <Text style={styles.actionButtonLabel}>More</Text>
+                                    {onCancelTrip ? (
+                                        <Pressable onPress={onCancelTrip} style={styles.actionButton}>
+                                            <Ionicons name="close-circle-outline" size={20} color={colors.error} />
+                                        </Pressable>
+                                    ) : (
+                                        <Pressable onPress={() => { }} style={styles.actionButton}>
+                                            <Ionicons name="ellipsis-vertical" size={20} color="#26344F" />
+                                        </Pressable>
+                                    )}
+                                    <Text style={styles.actionButtonLabel}>{onCancelTrip ? 'Cancel' : 'More'}</Text>
                                 </View>
                             </View>
                         </View>

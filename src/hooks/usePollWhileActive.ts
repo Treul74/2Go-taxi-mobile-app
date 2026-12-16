@@ -7,8 +7,11 @@ import { AppState } from 'react-native';
  * backgrounded and restarted (with an immediate run) when it returns, so
  * background polling never burns battery/data. Always calls the latest
  * `callback` without restarting the timer.
+ *
+ * With `intervalMs` null there is no interval: `callback` runs once when
+ * enabled and again each time the app returns to the foreground.
  */
-export function usePollWhileActive(callback: () => void, intervalMs: number, enabled = true): void {
+export function usePollWhileActive(callback: () => void, intervalMs: number | null, enabled = true): void {
   const latest = useRef(callback);
   useEffect(() => {
     latest.current = callback;
@@ -18,13 +21,16 @@ export function usePollWhileActive(callback: () => void, intervalMs: number, ena
     if (!enabled) return;
 
     let interval: ReturnType<typeof setInterval> | null = null;
+    let running = false;
     const run = () => latest.current();
     const start = () => {
-      if (interval) return;
+      if (running) return;
+      running = true;
       run();
-      interval = setInterval(run, intervalMs);
+      if (intervalMs !== null) interval = setInterval(run, intervalMs);
     };
     const stop = () => {
+      running = false;
       if (interval) {
         clearInterval(interval);
         interval = null;

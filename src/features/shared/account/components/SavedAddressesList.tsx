@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { Card } from '@/components/ui';
 import type { SavedAddress } from '@/types';
 
 interface SavedAddressesListProps {
@@ -18,7 +19,8 @@ const addressIcons: Record<string, keyof typeof Ionicons.glyphMap> = {
 
 /**
  * Saved addresses list component
- * Collapsible menu item matching Payment Methods / Promotions design style
+ * Collapsible menu item matching the Card/divided-row pattern used by
+ * MenuList.tsx on the same Account screen.
  */
 export function SavedAddressesList({
   addresses,
@@ -27,32 +29,34 @@ export function SavedAddressesList({
   onDeleteAddress,
 }: SavedAddressesListProps) {
   const [isExpanded, setIsExpanded] = useState(false);
-  
+
   return (
-    <View className="bg-white rounded-3xl overflow-hidden">
-      {/* Main collapsed item - matches Payment Methods style */}
-      <Pressable 
+    <Card variant="outlined" padding="none" radius="xl">
+      {/* Main collapsed item - matches MenuList row style */}
+      <Pressable
         onPress={() => setIsExpanded(!isExpanded)}
-        className="flex-row items-center px-4 py-3 active:bg-gray-50"
+        className="flex-row items-center px-4 py-4 active:bg-gray-50"
       >
-        <Ionicons name="location-outline" size={20} color="#26344F" />
+        <View className="w-10 h-10 rounded-full bg-gray-100 items-center justify-center">
+          <Ionicons name="location-outline" size={20} color="#26344F" />
+        </View>
         <View className="ml-3 flex-1">
           <Text className="text-primary font-medium">
             Saved Places
           </Text>
           {addresses.length > 0 && (
-            <Text className="text-secondary text-xs mt-0.5">
+            <Text className="text-secondary text-sm">
               {addresses.length} {addresses.length === 1 ? 'place' : 'places'} saved
             </Text>
           )}
         </View>
-        <Ionicons 
-          name={isExpanded ? 'chevron-up' : 'chevron-forward'} 
-          size={18} 
-          color="#7B8387" 
+        <Ionicons
+          name={isExpanded ? 'chevron-up' : 'chevron-forward'}
+          size={20}
+          color="#CBD5E1"
         />
       </Pressable>
-      
+
       {/* Expanded content */}
       {isExpanded && (
         <View className="border-t border-gray-100">
@@ -68,18 +72,20 @@ export function SavedAddressesList({
               <Pressable
                 key={address.id}
                 onPress={() => onEditAddress?.(address.id)}
-                className="flex-row items-center px-4 py-3 border-b border-gray-100 active:bg-gray-50"
+                className="flex-row items-center px-4 py-4 border-b border-gray-100 active:bg-gray-50"
               >
-                <Ionicons 
-                  name={addressIcons[address.icon]} 
-                  size={18} 
-                  color="#26344F" 
-                />
+                <View className="w-10 h-10 rounded-full bg-gray-100 items-center justify-center">
+                  <Ionicons
+                    name={addressIcons[address.icon]}
+                    size={18}
+                    color="#26344F"
+                  />
+                </View>
                 <View className="ml-3 flex-1">
-                  <Text className="text-primary text-sm font-medium">
+                  <Text className="text-primary font-medium">
                     {address.label}
                   </Text>
-                  <Text className="text-secondary text-xs mt-0.5" numberOfLines={1}>
+                  <Text className="text-secondary text-sm" numberOfLines={1}>
                     {address.address}
                   </Text>
                 </View>
@@ -87,12 +93,12 @@ export function SavedAddressesList({
               </Pressable>
             ))
           )}
-          
+
           {/* Add Address Button */}
           {onAddAddress && (
-            <Pressable 
+            <Pressable
               onPress={onAddAddress}
-              className="flex-row items-center px-4 py-3 active:bg-gray-50"
+              className="flex-row items-center px-4 py-4 active:bg-gray-50"
             >
               <Ionicons name="add-circle-outline" size={18} color="#FE5035" />
               <Text className="text-accent text-sm font-medium ml-3">
@@ -102,7 +108,6 @@ export function SavedAddressesList({
           )}
         </View>
       )}
-    </View>
+    </Card>
   );
 }
-

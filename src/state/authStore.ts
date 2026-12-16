@@ -52,6 +52,16 @@ let refreshInFlight: Promise<boolean> | null = null;
 // Set only when the server REJECTED the refresh token (not on logout, not on
 // a network failure), so the "session expired" notice is shown exactly then.
 let sessionRejected = false;
+/**
+ * True only when the auth server answered and refused the refresh token
+ * (400/401/403). Network failures (status 0), timeouts (408) and server
+ * errors (5xx) are not a verdict on the session and must never sign out.
+ */
+function isRefreshRejected(error: unknown): boolean {
+    const status = (error as { statusCode?: number } | null)?.statusCode;
+    return status === 400 || status === 401 || status === 403;
+}
+
 export function consumeSessionRejected(): boolean {
     const was = sessionRejected;
     sessionRejected = false;
@@ -86,10 +96,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
                 if (data.refreshToken) {
                     await AsyncStorage.setItem(REFRESH_TOKEN_KEY, data.refreshToken);
                 }
-            } else {
-                // Stored token is expired/revoked or did not return a usable user id —
-                // clear it so we don't restore a half-authenticated session.
+            } else if (!error || isRefreshRejected(error)) {
+                // The server rejected the stored token (expired/revoked), or
+                // answered without a usable user id — clear it so we don't
+                // restore a half-authenticated session.
                 await AsyncStorage.multiRemove([AUTH_KEY, REFRESH_TOKEN_KEY]);
+            } else {
+                // No answer (offline, timeout, server error): that says nothing
+                // about the session, so it is kept. The user stays signed in
+                // with the session still to be renewed (authUserId null);
+                // app/_layout.tsx renews it via refreshSession() before loading
+                // the account, behind its reconnecting overlay, and only a real
+                // rejection there signs the user out.
+                authed = true;
             }
         }
 
@@ -152,8 +171,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
                 if (error || !data?.user?.id) {
                     // Only a server rejection (token revoked/expired) ends the
                     // session. A network failure keeps it so the user can retry.
-                    const status = (error as { statusCode?: number } | null)?.statusCode;
-                    if (status === 400 || status === 401 || status === 403) {
+                    if (isRefreshRejected(error)) {
                         await AsyncStorage.multiRemove([AUTH_KEY, REFRESH_TOKEN_KEY]);
                         syncAuthAccessToken(null);
                         sessionRejected = true;

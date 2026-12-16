@@ -27,7 +27,9 @@ export default async function (req: Request): Promise<Response> {
 
   const { data, error } = await admin.database
     .from('orders')
-    .update({ status: 'expired' })
+    // Same reason dispatch_next() records, so the customer app shows
+    // "no drivers available" whichever job expires the order first.
+    .update({ status: 'expired', expired_reason: 'no_drivers_available' })
     .eq('status', 'pending')
     .lt('expires_at', new Date().toISOString())
     .select('id');

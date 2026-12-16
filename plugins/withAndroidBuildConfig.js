@@ -20,8 +20,25 @@
  * 2. Gradle JVM memory. The template's 2 GB heap is too small for a
  *    4-architecture React Native build (Hermes + CMake native modules).
  *    Also turns on the Gradle build cache.
+ *
+ * 3. R8 keep rules. Since SDK 58 the template enables R8 minification for
+ *    release builds. R8 strips Room's generated WorkDatabase_Impl, which
+ *    WorkManager (pulled in by react-native-maps) instantiates by reflection
+ *    at app start, so the release APK crashed on launch with
+ *    "Failed to create an instance of class androidx.work.impl.WorkDatabase".
  */
-const { withAppBuildGradle, withGradleProperties } = require('expo/config-plugins');
+const fs = require('fs');
+const path = require('path');
+const { withAppBuildGradle, withDangerousMod, withGradleProperties } = require('expo/config-plugins');
+
+const PROGUARD_MARKER = '# [withAndroidBuildConfig] Room / WorkManager';
+const PROGUARD_RULES = `
+${PROGUARD_MARKER}
+# Room instantiates generated *_Impl databases by reflection; keep them and their constructors.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class androidx.work.** { *; }
+`;
 
 const RELEASE_SIGNING_BLOCK = `    signingConfigs {
         debug {
@@ -68,7 +85,23 @@ function setProperty(props, key, value) {
   else props.push({ type: 'property', key, value });
 }
 
+function withRoomKeepRules(config) {
+  return withDangerousMod(config, [
+    'android',
+    (c) => {
+      const file = path.join(c.modRequest.platformProjectRoot, 'app', 'proguard-rules.pro');
+      const contents = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      if (!contents.includes(PROGUARD_MARKER)) {
+        fs.writeFileSync(file, contents + PROGUARD_RULES);
+      }
+      return c;
+    },
+  ]);
+}
+
 module.exports = function withAndroidBuildConfig(config) {
+  config = withRoomKeepRules(config);
+
   // EAS Build supplies managed signing credentials itself.
   if (!process.env.EAS_BUILD) {
     config = withAppBuildGradle(config, (c) => {

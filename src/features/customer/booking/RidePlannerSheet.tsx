@@ -13,37 +13,41 @@ import { useRideStore, useUserStore } from '@/state';
 import type { Location, PaymentMethod, SavedAddress } from '@/types';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, Modal, Pressable, ScrollView, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BookForSomeoneModal } from './BookForSomeoneModal';
 import { InstructionsModal } from './InstructionsModal';
 import { LocationSearchModal } from './LocationSearchModal';
 import { MapPickerModal } from './MapPickerModal';
 import { ScheduleRideModal } from './ScheduleRideModal';
+import { isCurrentRouteSelection, locationKey, routeSelectionKey } from './routeSelection';
+import { useBookingCardLayout } from './useBookingCardLayout';
 
 import { VehicleCarousel } from './VehicleCarousel';
 
 interface RidePlannerSheetProps {
   onRequestRide: () => void;
-  isMapDragging?: boolean;
 }
 
 /**
  * Main ride planning card (Fixed position, no dragging)
  * Contains mode toggle, vehicle selection, and ride options
  */
-// Payment method config
-const paymentMethods: { id: PaymentMethod; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-  { id: 'cash', label: 'Cash', icon: 'cash-outline' },
-  { id: 'mobile_money', label: 'Mobile Money', icon: 'phone-portrait-outline' },
-  { id: 'card', label: 'Card', icon: 'card-outline' },
+// Payment method config. Only cash can be settled today: there is no payment
+// capture for mobile money or card yet, and the server refuses non-cash
+// bookings (payment_method_enabled()). Flip `available` together with the
+// server function once payment capture exists.
+const paymentMethods: { id: PaymentMethod; label: string; icon: keyof typeof Ionicons.glyphMap; available: boolean }[] = [
+  { id: 'cash', label: 'Cash', icon: 'cash-outline', available: true },
+  { id: 'mobile_money', label: 'Mobile Money', icon: 'phone-portrait-outline', available: false },
+  { id: 'card', label: 'Card', icon: 'card-outline', available: false },
 ];
 
-export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RidePlannerSheetProps) {
+export function RidePlannerSheet({ onRequestRide }: RidePlannerSheetProps) {
   const insets = useSafeAreaInsets();
 
   // Get current location
-  const { location: currentLocation, loading: locationLoading, error: locationError, hasPermission, province } = useCurrentLocation();
+  const { location: currentLocation, loading: locationLoading, error: locationError, province } = useCurrentLocation();
 
   // Navigation Engine — drives PREVIEW mode's camera (AutoFit) alongside
   // this sheet's own pickup/destination selection. See the route-fetch
@@ -67,18 +71,10 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
   const [destinationQuery, setDestinationQuery] = useState('');
   const [pickupQuery, setPickupQuery] = useState('');
 
-  // Animation for card minimization
-  const [cardHeightAnim] = useState(() => new Animated.Value(1));
-
-  // Animate card when map is being dragged
-  useEffect(() => {
-    Animated.spring(cardHeightAnim, {
-      toValue: isMapDragging ? 0 : 1, // 0 when dragging, 1 when not
-      useNativeDriver: false,
-      friction: 8,
-      tension: 40,
-    }).start();
-  }, [isMapDragging, cardHeightAnim]);
+  // One stable height, fixed at the bottom — never driven by map gestures or
+  // by async content; overflow scrolls inside. Its measured height is
+  // reported to CameraController so the route fit stays above the card.
+  const cardLayout = useBookingCardLayout();
 
   // User state
   const savedAddresses = useUserStore((state) => state.savedAddresses);
@@ -114,7 +110,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
   const vehicles = vehicleOptions;
 
   // Keep the pickup pinned to the customer's live GPS position (the location
-  // watcher emits a fresh fix every ~60s / 50m) until a pickup is manually
+  // watcher emits a fix every ~4s / 10m) until a pickup is manually
   // selected. GPS pickup shows a fixed "Live location" label — the real
   // reverse-geocoded address is still stored on the pickup itself, only the
   // displayed text differs.
@@ -154,16 +150,31 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
   // consumed by CameraController's PREVIEW auto-fit and by whatever HUD a
   // future pass mounts). Same "one fetch, two stores" pattern already used
   // by app/(driver)/trip.tsx bridging NavigationStore into driverStore.
-  const pickupKey = pickup ? `${pickup.latitude.toFixed(4)},${pickup.longitude.toFixed(4)}` : null;
-  const destKey = destination ? `${destination.latitude.toFixed(4)},${destination.longitude.toFixed(4)}` : null;
+  const pickupKey = locationKey(pickup);
+  const destKey = locationKey(destination);
 
   useEffect(() => {
     if (pickup && destination) {
       const pickupLatLng: LatLng = { latitude: pickup.latitude, longitude: pickup.longitude };
       const destinationLatLng: LatLng = { latitude: destination.latitude, longitude: destination.longitude };
 
+      // Only the response for the CURRENT pickup/destination may land (see
+      // routeSelection.ts), so a slow earlier response can never overwrite
+      // a newer selection (route state or camera fit). Checked against the
+      // store, not this component's lifetime, so a response that arrives
+      // after the card unmounts (matching started) still lands. The previous
+      // route is dropped from the camera's input right away, so the interim
+      // fit frames the new endpoints rather than the old route.
+      const requestKey = routeSelectionKey(pickup, destination);
+      const isCurrentRequest = () => {
+        const { pickup: currentPickup, destination: currentDestination } = useRideStore.getState();
+        return isCurrentRouteSelection(requestKey, currentPickup, currentDestination);
+      };
+      useNavigationStore.getState().setRoute(null);
+
       fetchRoute(pickup, destination)
         .then(route => {
+          if (!isCurrentRequest()) return;
           if (route) {
             setRouteData(
               route.path,
@@ -176,6 +187,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
           }
         })
         .catch(err => {
+          if (!isCurrentRequest()) return;
           console.error('Failed to get route:', err);
           clearRoute();
           useNavigationStore.getState().setRoute(null);
@@ -211,11 +223,14 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
 
   // Recalculate real per-vehicle fares/ETAs whenever both pickup and
   // destination are set, replacing the mock vehicleOptions values.
+  // Keyed on the same rounded coordinates as the route fetch above, so
+  // live-GPS drift does not re-run the Distance Matrix lookup on every fix.
   useEffect(() => {
     if (pickup && destination) {
       calculateVehicleFares();
     }
-  }, [pickup, destination, calculateVehicleFares]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickupKey, destKey, calculateVehicleFares]);
 
   // Handle address selection from quick destinations
   const handleSelectAddress = useCallback((address: SavedAddress) => {
@@ -336,34 +351,23 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
   };
 
   return (
-    <Animated.View
+    <View
+      onLayout={cardLayout.onLayout}
+      className="absolute bottom-0 left-0 right-0 bg-white rounded-t-5xl overflow-hidden"
       style={{
-        position: 'absolute',
-        bottom: 0,
-        left: 0,
-        right: 0,
-        backgroundColor: '#FFFFFF',
-        borderTopLeftRadius: 40,
-        borderTopRightRadius: 40,
+        // Fixed, not draggable (no handle bar): the height is the only
+        // runtime value — see bookingCardLayout.ts.
+        height: cardLayout.height,
+        paddingBottom: insets.bottom,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: -4 },
         shadowOpacity: 0.15,
         shadowRadius: 12,
         elevation: 16,
-        maxHeight: cardHeightAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['6%', '80%'], // Minimized to 6% (showing handle) to 80%
-        }),
-        paddingBottom: insets.bottom,
-        overflow: 'hidden',
       }}
     >
-      {/* Visual Handle - subtle indicator that card can be pulled back */}
-      <View className="items-center pt-3">
-        <View className="w-12 h-1.5 bg-gray-200 rounded-full" />
-      </View>
       <ScrollView
-        className="px-5 pt-2 pb-0"
+        className="px-5 pt-5 pb-0"
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: 1 }}
@@ -392,9 +396,9 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
             )}
           </View>
 
-          {!hasPermission && !locationLoading && (
+          {!!locationError && !locationLoading && (
             <Text className="text-error text-xs mt-1 ml-1">
-              Location permission required
+              {locationError}
             </Text>
           )}
 
@@ -434,45 +438,47 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
             onSelectVehicle={(id) => setVehicle(id)}
           />
         </View>
-
-        {/* Book Button Row */}
-        <View className="mt-4 flex-row items-center gap-3">
-          {/* Payment Icon */}
-          <IconButton
-            icon={currentPayment?.icon ?? 'cash-outline'}
-            variant="outline"
-            size="lg"
-            onPress={() => setShowPaymentModal(true)}
-          />
-
-          {/* Book Button */}
-          <View className="flex-1">
-            <Button
-              variant="accent"
-              size="lg"
-              fullWidth
-              onPress={handleBookRide}
-              rightIcon="arrow-forward"
-              disabled={isFareCalculating || pickupServiceAreaAvailable === false}
-            >
-              {isFareCalculating
-                ? 'Calculating...'
-                : scheduledFor
-                  ? 'Schedule Ride'
-                  : `Book ${selectedVehicleInfo?.name || 'Ride'} • K${selectedVehicleInfo?.estimatedFare || '—'}`
-              }
-            </Button>
-          </View>
-
-          {/* Options Icon */}
-          <IconButton
-            icon="ellipsis-horizontal"
-            variant="outline"
-            size="lg"
-            onPress={() => setShowOptionsModal(true)}
-          />
-        </View>
       </ScrollView>
+
+      {/* Book Button Row — pinned below the scrollable content (same card
+          surface, no extra container) so Payment and Request stay visible
+          at the card's fixed height. */}
+      <View className="px-5 pt-3 pb-3 flex-row items-center gap-3">
+        {/* Payment Icon */}
+        <IconButton
+          icon={currentPayment?.icon ?? 'cash-outline'}
+          variant="outline"
+          size="lg"
+          onPress={() => setShowPaymentModal(true)}
+        />
+
+        {/* Book Button */}
+        <View className="flex-1">
+          <Button
+            variant="accent"
+            size="lg"
+            fullWidth
+            onPress={handleBookRide}
+            rightIcon="arrow-forward"
+            disabled={isFareCalculating || pickupServiceAreaAvailable === false}
+          >
+            {isFareCalculating
+              ? 'Calculating...'
+              : scheduledFor
+                ? 'Schedule Ride'
+                : `Book ${selectedVehicleInfo?.name || 'Ride'} • K${selectedVehicleInfo?.estimatedFare || '—'}`
+            }
+          </Button>
+        </View>
+
+        {/* Options Icon */}
+        <IconButton
+          icon="ellipsis-horizontal"
+          variant="outline"
+          size="lg"
+          onPress={() => setShowOptionsModal(true)}
+        />
+      </View>
 
       {/* Payment Method Modal */}
       <Modal
@@ -482,7 +488,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
         onRequestClose={() => setShowPaymentModal(false)}
       >
         <View className="flex-1 justify-end bg-black/50">
-          <View className="bg-white rounded-t-5xl p-6">
+          <SafeAreaView edges={['bottom']} className="bg-white rounded-t-5xl p-6">
             <Text className="text-primary font-bold text-xl mb-4">
               Payment Method
             </Text>
@@ -490,12 +496,13 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
             {paymentMethods.map((method) => (
               <Pressable
                 key={method.id}
+                disabled={!method.available}
                 onPress={() => {
                   setPaymentMethod(method.id);
                   setShowPaymentModal(false);
                 }}
                 className={`flex-row items-center p-4 rounded-3xl mb-2 ${paymentMethod === method.id ? 'bg-primary' : 'bg-gray-100'
-                  }`}
+                  } ${method.available ? '' : 'opacity-50'}`}
               >
                 <Ionicons
                   name={method.icon}
@@ -506,6 +513,9 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
                   }`}>
                   {method.label}
                 </Text>
+                {!method.available && (
+                  <Text className="text-secondary text-sm ml-auto">Coming soon</Text>
+                )}
                 {paymentMethod === method.id && (
                   <Ionicons
                     name="checkmark-circle"
@@ -524,7 +534,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
             >
               Cancel
             </Button>
-          </View>
+          </SafeAreaView>
         </View>
       </Modal>
 
@@ -536,7 +546,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
         onRequestClose={() => setShowOptionsModal(false)}
       >
         <View className="flex-1 justify-end bg-black/50">
-          <View className="bg-white rounded-t-5xl p-6">
+          <SafeAreaView edges={['bottom']} className="bg-white rounded-t-5xl p-6">
             <Text className="text-primary font-bold text-xl mb-4">
               Ride Options
             </Text>
@@ -596,7 +606,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
             >
               Cancel
             </Button>
-          </View>
+          </SafeAreaView>
         </View>
       </Modal>
 
@@ -660,7 +670,7 @@ export function RidePlannerSheet({ onRequestRide, isMapDragging = false }: RideP
         onConfirm={setDriverInstructions}
         initialValue={driverInstructions}
       />
-    </Animated.View>
+    </View>
   );
 }
 

@@ -27,6 +27,9 @@ export interface RideHistoryItem {
   duration?: number; // minutes
   cancellationReason?: CancellationReason;
   cancellationNote?: string;
+  /** Delivery-only fields (mode === 'delivery'); never set on a Taxi item. */
+  orderNumber?: number;
+  recipientName?: string;
 }
 
 export interface VehicleOption {

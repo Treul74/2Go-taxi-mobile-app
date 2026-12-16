@@ -1,12 +1,14 @@
 import React from 'react';
 import { View, Text, Pressable, Image } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Card, Pill } from '@/components/ui';
+import { Pill } from '@/components/ui';
 import type { RideHistoryItem } from '@/features/customer/types';
 
 interface RideListItemProps {
   ride: RideHistoryItem;
   onPress: (id: string) => void;
+  /** Omits the top divider when this is the first row in the shared list surface. */
+  isFirst?: boolean;
 }
 
 // Vehicle icon mapping
@@ -28,9 +30,12 @@ const statusConfig: Record<string, { label: string; variant: 'success' | 'error'
 /**
  * Ride history list item
  */
-export function RideListItem({ ride, onPress }: RideListItemProps) {
+export function RideListItem({ ride, onPress, isFirst = false }: RideListItemProps) {
   const status = statusConfig[ride.status];
-  const vehicleIcon = vehicleIcons[ride.vehicleType] || 'car-outline';
+  // Deliveries always show a package icon here regardless of courier vehicle
+  // -- the "Delivery" label above already says what this item is; vehicle
+  // icons stay reserved for Taxi's own vehicle-category meaning.
+  const vehicleIcon = ride.mode === 'delivery' ? 'cube-outline' : vehicleIcons[ride.vehicleType] || 'car-outline';
   
   // Format date
   const formatDate = (date: Date) => {
@@ -53,12 +58,9 @@ export function RideListItem({ ride, onPress }: RideListItemProps) {
   };
   
   return (
-    <Card 
-      variant="default" 
-      padding="sm" 
-      radius="xl" 
+    <Pressable
       onPress={() => onPress(ride.id)}
-      className="mb-3"
+      className={`px-4 py-4 active:bg-gray-50 ${isFirst ? '' : 'border-t border-gray-100'}`}
     >
       {/* Header */}
       <View className="flex-row items-center justify-between mb-2">
@@ -91,7 +93,7 @@ export function RideListItem({ ride, onPress }: RideListItemProps) {
       </View>
       
       {/* Route */}
-      <View className="bg-gray-50 rounded-3xl p-2.5">
+      <View className="pt-2 border-t border-gray-100">
         {/* Pickup */}
         <View className="flex-row items-start mb-1.5">
           <View className="w-5 items-center">
@@ -102,7 +104,7 @@ export function RideListItem({ ride, onPress }: RideListItemProps) {
             {ride.pickup.address}
           </Text>
         </View>
-        
+
         {/* Destination */}
         <View className="flex-row items-start">
           <View className="w-5 items-center">
@@ -113,7 +115,24 @@ export function RideListItem({ ride, onPress }: RideListItemProps) {
           </Text>
         </View>
       </View>
-      
+
+      {/* Order reference + recipient (delivery only) — same flat surface,
+          same divider convention as the driver-info block below; a Taxi
+          ride never has orderNumber/recipientName set, so this never renders
+          for one. */}
+      {ride.mode === 'delivery' && (ride.orderNumber || ride.recipientName) && (
+        <View className="flex-row items-center justify-between mt-2 pt-2 border-t border-gray-100">
+          {ride.orderNumber ? (
+            <Text className="text-secondary text-xs">#2GO-{ride.orderNumber}</Text>
+          ) : <View />}
+          {ride.recipientName && (
+            <Text className="text-primary text-xs font-medium" numberOfLines={1}>
+              To: {ride.recipientName}
+            </Text>
+          )}
+        </View>
+      )}
+
       {/* Driver info (if completed) */}
       {ride.driver && ride.status === 'completed' && (
         <View className="flex-row items-center justify-between mt-2 pt-2 border-t border-gray-100">
@@ -157,7 +176,7 @@ export function RideListItem({ ride, onPress }: RideListItemProps) {
           )}
         </View>
       )}
-    </Card>
+    </Pressable>
   );
 }
 

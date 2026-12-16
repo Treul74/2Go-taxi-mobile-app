@@ -1,6 +1,7 @@
 import { Button } from '@/components/ui';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
     Keyboard,
     KeyboardAvoidingView,
@@ -29,6 +30,7 @@ export function InstructionsModal({
 }: InstructionsModalProps) {
     const [instructions, setInstructions] = useState(initialValue);
     const [keyboardVisible, setKeyboardVisible] = useState(false);
+    const insets = useSafeAreaInsets();
     const inputRef = useRef<TextInputInstance>(null);
 
     useEffect(() => {
@@ -73,6 +75,7 @@ export function InstructionsModal({
                     <View className="flex-1 justify-end">
                         <Pressable
                             className="bg-white rounded-t-5xl"
+                            style={{ paddingBottom: keyboardVisible ? 0 : insets.bottom }}
                             onPress={(e) => e.stopPropagation()}
                         >
                             {/* Done button accessory - Always visible above keyboard area when keyboard is up */}

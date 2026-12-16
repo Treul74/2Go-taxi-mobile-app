@@ -61,6 +61,9 @@ export interface DriverAccount {
   // shared-avatar sync. See services/profilePhoto.ts.
   profilePhotoUrl: string | null;
   profilePhotoKey: string | null;
+  // Delivery opt-in. Taxi has no equivalent field -- every approved driver
+  // already receives Taxi offers matching their vehicleType by default.
+  deliveryEnabled: boolean;
 }
 
 export interface UserProfile {

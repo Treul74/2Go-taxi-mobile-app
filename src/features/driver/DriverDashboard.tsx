@@ -1,19 +1,37 @@
 import { NavigationMap } from '@/components/navigation';
 import { useShallow } from 'zustand/react/shallow';
-import { Card, IconButton, SkeletonBox } from '@/components/ui';
+import { Button, Card, IconButton, SkeletonBox } from '@/components/ui';
 import { recenterOnLocation } from '@/navigation/NavigationEngine/CameraController';
 import * as GPSManager from '@/navigation/NavigationEngine/GPSManager';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
-import { useDriverLocation, useFollowMode } from '@/navigation/NavigationEngine/NavigationHooks';
+import { useDriverGpsLocation, useDriverLocation, useFollowMode, useNavigationMode } from '@/navigation/NavigationEngine/NavigationHooks';
+import { NavigationMode } from '@/navigation/NavigationEngine/NavigationModes';
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
 import { useDriverStore, useUserStore } from '@/state';
-import { useRouter } from 'expo-router';
-import React, { useEffect } from 'react';
-import { Alert, ScrollView, StatusBar, Text, View } from 'react-native';
+import { useFocusEffect, useNavigation as useRootNavigation, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, StatusBar, Text, View } from 'react-native';
+import { colors } from '@/constants/theme';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { DashboardStats, OnlineToggle } from './components';
 import { RequestCard } from './requests';
+import type { RecoveredTripStatus, TripEndedNotice } from '@/state/driverStore';
+
+/** Title and message for each way an active trip can end without completing. */
+const TRIP_ENDED_MESSAGES: Record<TripEndedNotice, [string, string]> = {
+  customer_cancelled: ['Ride cancelled', "The customer cancelled this ride. You're available for new requests."],
+  cancel_confirmed: ['Ride cancelled', "Your cancellation went through. You're available for new requests."],
+  order_unavailable: ['Ride no longer available', "This ride is no longer assigned to you. You're available for new requests."],
+  trip_completed: ['Trip already completed', 'This trip was already completed. Check your wallet for the earnings.'],
+};
+
+/** What the driver is doing at each active-trip step (dashboard's return-to-trip surface). */
+const ACTIVE_STEP_LABELS: Record<RecoveredTripStatus, string> = {
+  navigating_to_pickup: 'Heading to pickup',
+  arrived: 'Waiting at pickup',
+  in_progress: 'Heading to drop-off',
+};
 
 /**
  * Driver Dashboard Screen
@@ -32,10 +50,117 @@ export function DriverDashboard() {
     acceptRequest,
     declineRequest,
     updateLocation,
+    tripEndedNotice,
+    clearTripEndedNotice,
+    restoreActiveTrip,
+    syncOfflineStatus,
+    currentTrip,
+    tripStatus,
+    recoveredTripStatus,
+    clearRecoveredTrip,
+    tripRecoveryState,
+    retryTripRecovery,
   } = useDriverStore(
-    useShallow((s) => ({ isOnline: s.isOnline, goOnline: s.goOnline, goOffline: s.goOffline, stats: s.stats, incomingRequests: s.incomingRequests, isRequestsLoading: s.isRequestsLoading, acceptRequest: s.acceptRequest, declineRequest: s.declineRequest, updateLocation: s.updateLocation })),
+    useShallow((s) => ({ isOnline: s.isOnline, goOnline: s.goOnline, goOffline: s.goOffline, stats: s.stats, incomingRequests: s.incomingRequests, isRequestsLoading: s.isRequestsLoading, acceptRequest: s.acceptRequest, declineRequest: s.declineRequest, updateLocation: s.updateLocation, tripEndedNotice: s.tripEndedNotice, clearTripEndedNotice: s.clearTripEndedNotice, restoreActiveTrip: s.restoreActiveTrip, syncOfflineStatus: s.syncOfflineStatus, currentTrip: s.currentTrip, tripStatus: s.tripStatus, recoveredTripStatus: s.recoveredTripStatus, clearRecoveredTrip: s.clearRecoveredTrip, tripRecoveryState: s.tripRecoveryState, retryTripRecovery: s.retryTripRecovery })),
   );
   const navigation = useNavigation();
+
+  // Back on the dashboard (e.g. from another tab): check for an offer now
+  // rather than waiting for the next realtime hint or poll tick. The store
+  // ignores this while offline or on a trip, and never overlaps two reads.
+  useFocusEffect(
+    React.useCallback(() => {
+      void useDriverStore.getState().pollDispatchOffer();
+    }, []),
+  );
+
+  // The active trip ended without the driver completing it (driverStore's
+  // assigned-order watcher): put the engine back to IDLE and say why, once.
+  useEffect(() => {
+    if (!tripEndedNotice) return;
+    safeTransition(() => navigation.cancel());
+    const [title, message] = TRIP_ENDED_MESSAGES[tripEndedNotice];
+    Alert.alert(title, message);
+    clearTripEndedNotice();
+  }, [tripEndedNotice, clearTripEndedNotice, navigation]);
+
+  // Opens the screen for the active trip's current step. The engine is walked
+  // through the same legal edges a live accept uses (each step guarded on its
+  // own, so a mode that is already further along just no-ops).
+  const openActiveTrip = React.useCallback(
+    (step: RecoveredTripStatus) => {
+      const trip = useDriverStore.getState().currentTrip;
+      if (!trip) return;
+      safeTransition(() => navigation.preview(trip.pickup, trip.destination));
+      safeTransition(() => navigation.requestMatch());
+      safeTransition(() => navigation.driverToPickup());
+      if (step === 'in_progress') {
+        safeTransition(() => navigation.arrivedAtPickup());
+        safeTransition(() => navigation.startTrip());
+        router.push('/(driver)/trip');
+      } else {
+        if (step === 'arrived') safeTransition(() => navigation.arrivedAtPickup());
+        router.push('/(driver)/navigation');
+      }
+    },
+    [navigation, router]
+  );
+
+  // Active-trip recovery on startup, local first: only a trip this device
+  // recorded (accepted or being accepted) is verified -- one read of that
+  // order, whatever the driver's online status. No record, no orders query
+  // (bar a one-off check per device). A failed check is retried by the
+  // store with backoff and on every return to the foreground. A recovered
+  // trip is never opened automatically: the active-trip surface below offers
+  // "Resume ride", so the driver decides when to go back to it.
+  const driverId = driverAccount?.id;
+  useEffect(() => {
+    if (!driverId) return;
+    void restoreActiveTrip(driverId).then((outcome) => {
+      // Confirmed no trip: bring the server's driver_status in line with this
+      // app's offline start, so no offers go to a driver who can't see them
+      // (no-op if already online here or already synced this session).
+      if (outcome === 'none') void syncOfflineStatus(driverId);
+    });
+  }, [driverId, restoreActiveTrip, syncOfflineStatus]);
+
+  // Resume works whatever the online status: trip actions and telemetry don't
+  // depend on it, and dispatch never offers a second job to a driver who
+  // already has one, so the driver's online state is left exactly as it is.
+  const handleResumeTrip = React.useCallback(
+    (step: RecoveredTripStatus) => {
+      clearRecoveredTrip();
+      openActiveTrip(step);
+    },
+    [clearRecoveredTrip, openActiveTrip]
+  );
+
+  // The driver left the trip screens (back gesture, tab bar) while still
+  // assigned: the dashboard offers the way back instead of a bare map.
+  const activeStep: RecoveredTripStatus | null =
+    currentTrip && (tripStatus === 'navigating_to_pickup' || tripStatus === 'arrived' || tripStatus === 'waiting' || tripStatus === 'in_progress')
+      ? tripStatus === 'waiting' ? 'arrived' : tripStatus
+      : null;
+  // A recorded trip is still being verified (or waiting for the network):
+  // shown instead of the offline/request surfaces so nothing suggests the
+  // trip is gone.
+  const isRecoveringTrip = !activeStep && tripRecoveryState !== 'idle';
+
+  // Hides the bottom tab bar while an incoming request is on screen -- its
+  // countdown and Accept/Decline buttons must sit fully on top of (never
+  // behind or squeezed above) the tab bar, same setOptions pattern as
+  // CustomerHome's "Send a package" overlay. Restored as soon as the offer
+  // list empties (accepted, declined or expired) or the dashboard is left.
+  const rootNavigation = useRootNavigation();
+  const hasIncomingRequest = isOnline && !activeStep && incomingRequests.length > 0;
+  useEffect(() => {
+    (rootNavigation.setOptions as (options: Record<string, unknown>) => void)({
+      tabBarStyle: hasIncomingRequest ? { display: 'none' } : undefined,
+    });
+    return () => {
+      (rootNavigation.setOptions as (options: Record<string, unknown>) => void)({ tabBarStyle: undefined });
+    };
+  }, [hasIncomingRequest, rootNavigation]);
 
   // Engine-owned — read from NavigationStore, not mirrored into local state
   // (matches app/(driver)/navigation.tsx's/trip.tsx's migration pattern).
@@ -44,11 +169,23 @@ export function DriverDashboard() {
   // isn't read here — <NavigationMap/> already reads it from the store
   // internally to render the car marker, this screen has no other use for it.
   const driverLocation = useDriverLocation();
+  // The real GPS position (never matched onto a route) — what gets published
+  // to the drivers table; driverLocation is the on-map position.
+  const driverGpsLocation = useDriverGpsLocation();
   // Whether the camera is actively auto-following (true) or the driver
   // panned away into FREE_EXPLORE (false) — <NavigationMap/>'s own gesture
   // handling already owns this transition (pan -> enterFreeExplore() -> a
   // 7s timer -> recenter()), so no screen-local auto-follow timer is needed.
   const followMode = useFollowMode();
+  const navigationMode = useNavigationMode();
+  const isIdleMode = navigationMode === NavigationMode.IDLE || navigationMode === NavigationMode.OFFLINE;
+  const [isFocused, setIsFocused] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      setIsFocused(true);
+      return () => setIsFocused(false);
+    }, [])
+  );
 
   // GPS acquisition lifecycle only — goes entirely through GPSManager, the
   // only file allowed to create a location subscription
@@ -73,10 +210,10 @@ export function DriverDashboard() {
   // intentionally isn't written back to driverStore on its own
   // (Architecture.md's "Relationship to existing stores").
   useEffect(() => {
-    if (driverLocation) {
-      updateLocation(driverLocation.latitude, driverLocation.longitude);
+    if (driverGpsLocation) {
+      updateLocation(driverGpsLocation.latitude, driverGpsLocation.longitude);
     }
-  }, [driverLocation, updateLocation]);
+  }, [driverGpsLocation, updateLocation]);
 
   // Camera follow, engine-owned: CameraController has no per-mode opinion
   // for IDLE/OFFLINE (no active trip to frame), so this re-centers on every
@@ -86,11 +223,16 @@ export function DriverDashboard() {
   // <NavigationMap/>'s own pan-gesture handling below) so panning away
   // pauses following exactly as before, without a second, screen-local
   // auto-follow timer duplicating that mechanism.
+  //
+  // Only while this screen is focused and no trip is being navigated: the
+  // dashboard stays mounted under the pickup/trip screens, and
+  // recenterOnLocation() drives whichever map is attached, so without this
+  // gate it re-centred the trip camera north-up on every fix.
   useEffect(() => {
-    if (driverLocation && followMode) {
+    if (isFocused && isIdleMode && driverLocation && followMode) {
       recenterOnLocation(driverLocation);
     }
-  }, [driverLocation, followMode]);
+  }, [driverLocation, followMode, isFocused, isIdleMode]);
 
 
 
@@ -127,7 +269,7 @@ export function DriverDashboard() {
   // Handle ride acceptance and navigate to navigation screen
   const handleAcceptRequest = async (id: string) => {
     if (!driverAccount) return;
-    const trip = await acceptRequest(id, driverAccount.id);
+    const { trip, errorMessage } = await acceptRequest(id);
     if (trip) {
       // Drives NavigationStore through the same edges a Customer's own
       // booking flow would (IDLE -> PREVIEW -> MATCHING), landing on
@@ -139,8 +281,9 @@ export function DriverDashboard() {
         navigation.driverToPickup(driverLocation ?? undefined);
       });
       router.push('/(driver)/navigation');
-    } else {
-      Alert.alert('Ride unavailable', 'This ride was just taken by another driver.');
+    } else if (errorMessage) {
+      // No message means a second tap while the first accept was in flight.
+      Alert.alert("Couldn't accept ride", errorMessage);
     }
   };
 
@@ -195,8 +338,8 @@ export function DriverDashboard() {
         {/* Dashboard Stats - Only show when offline */}
         {!isOnline && <DashboardStats />}
 
-        {/* Offline Placeholder Overlay */}
-        {!isOnline && (
+        {/* Offline Placeholder Overlay (not while still assigned a trip) */}
+        {!isOnline && !activeStep && !isRecoveringTrip && (
           <View className="flex-1 items-center justify-center pointer-events-none px-5 pb-20">
             <View className="bg-white/95 px-6 py-8 rounded-3xl items-center shadow-sm border border-gray-200 w-full max-w-sm">
               <View className="w-16 h-16 rounded-full bg-gray-100 items-center justify-center mb-4">
@@ -214,7 +357,7 @@ export function DriverDashboard() {
         <View
           className="absolute right-5"
           style={{
-            bottom: isOnline ? (incomingRequests.length > 0 ? 300 : 120) : 320,
+            bottom: activeStep ? 240 : isOnline ? (incomingRequests.length > 0 ? 300 : 120) : 320,
             zIndex: 15
           }}
         >
@@ -237,15 +380,70 @@ export function DriverDashboard() {
           </View>
         </View>
 
+        {/* Active trip still assigned: one flat surface leading back to it */}
+        {activeStep && currentTrip && (
+          <View className="flex-1 justify-end px-5 pb-4" pointerEvents="box-none">
+            <Card variant="default" padding="md" radius="2xl" pointerEvents="auto">
+              <Text className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1">
+                {currentTrip.orderType === 'delivery' ? 'Active delivery' : 'Active trip'}
+              </Text>
+              <Text className="text-base font-bold text-primary mb-1">{ACTIVE_STEP_LABELS[activeStep]}</Text>
+              <Text className={`text-sm text-secondary ${recoveredTripStatus ? 'mb-1' : 'mb-4'}`} numberOfLines={1}>
+                {activeStep === 'in_progress' ? currentTrip.destination.address : currentTrip.pickup.address}
+              </Text>
+              {/* Just restored after a restart: say so, and (before pickup)
+                  that an unattended ride is released back to dispatch. */}
+              {recoveredTripStatus && (
+                <Text className="text-xs text-secondary mb-4">
+                  {activeStep === 'in_progress'
+                    ? 'Restored after the app closed.'
+                    : 'Restored after the app closed. Resume soon so it stays assigned to you.'}
+                </Text>
+              )}
+              <Button variant="accent" fullWidth onPress={() => handleResumeTrip(activeStep)}>
+                {recoveredTripStatus ? 'Resume ride' : 'Return to trip'}
+              </Button>
+            </Card>
+          </View>
+        )}
+
+        {/* Recorded trip being verified / waiting for the network: one flat surface */}
+        {isRecoveringTrip && (
+          <View className="flex-1 justify-end px-5 pb-4" pointerEvents="box-none">
+            <Card variant="default" padding="md" radius="2xl" pointerEvents="auto">
+              <Text className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1">Active trip</Text>
+              <View className="flex-row items-center mb-1">
+                {tripRecoveryState === 'verifying' && (
+                  <ActivityIndicator size="small" color={colors.accent} className="mr-2" />
+                )}
+                <Text className="text-base font-bold text-primary">
+                  {tripRecoveryState === 'verifying' ? 'Restoring your trip…' : 'Reconnecting…'}
+                </Text>
+              </View>
+              <Text className={`text-sm text-secondary ${tripRecoveryState === 'reconnecting' ? 'mb-4' : ''}`}>
+                {tripRecoveryState === 'verifying'
+                  ? 'Checking with 2Go that this trip is still assigned to you.'
+                  : "Can't reach 2Go right now. Your trip is kept and we'll keep retrying."}
+              </Text>
+              {tripRecoveryState === 'reconnecting' && (
+                <Button variant="accent" fullWidth onPress={retryTripRecovery}>
+                  Try again
+                </Button>
+              )}
+            </Card>
+          </View>
+        )}
+
         {/* Dynamic Overlay for Requests */}
         <View className="flex-1 justify-end" pointerEvents="box-none">
-          {isOnline && (
-            <View className="max-h-[60%]" pointerEvents="box-none">
-              <ScrollView
-                showsVerticalScrollIndicator={false}
-                className="overflow-visible"
-                pointerEvents="box-none"
-              >
+          {isOnline && !activeStep && !isRecoveringTrip && (
+            // Capped at the space actually left inside the safe area (below
+            // the header, above the bottom inset) -- never a fixed share of
+            // it, and never painting past it. Each card shrinks to fit and
+            // scrolls its own details internally, so Accept/Decline always
+            // stay on screen.
+            <View className="max-h-full" pointerEvents="box-none">
+              <View className="shrink" pointerEvents="box-none">
                 {isRequestsLoading && incomingRequests.length === 0 ? (
                   [0, 1].map((i) => (
                     <View key={i} className="mb-4 px-5" pointerEvents="none">
@@ -268,7 +466,7 @@ export function DriverDashboard() {
                   ))
                 ) : (
                   incomingRequests.map((request) => (
-                    <View key={request.id} pointerEvents="auto">
+                    <View key={request.id} className="shrink" pointerEvents="auto">
                       <RequestCard
                         request={request}
                         onAccept={handleAcceptRequest}
@@ -277,7 +475,7 @@ export function DriverDashboard() {
                     </View>
                   ))
                 )}
-              </ScrollView>
+              </View>
             </View>
           )}
         </View>

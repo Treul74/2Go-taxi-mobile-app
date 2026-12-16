@@ -25,13 +25,17 @@ interface BookForSomeoneModalProps {
     onClose: () => void;
     onConfirm: (contact: { name: string; phone: string }) => void;
     initialValue?: { name: string; phone: string } | null;
+    /** Overrides the header title -- e.g. a delivery recipient picker reusing
+     * this same contacts list/search/confirm UI under different wording. */
+    title?: string;
 }
 
 export function BookForSomeoneModal({
     visible,
     onClose,
     onConfirm,
-    initialValue
+    initialValue,
+    title = 'Book for someone else'
 }: BookForSomeoneModalProps) {
     const [contacts, setContacts] = useState<PhoneContact[]>([]);
     const [filteredContacts, setFilteredContacts] = useState<PhoneContact[]>([]);
@@ -117,7 +121,7 @@ export function BookForSomeoneModal({
                     {/* Header */}
                     <View className="px-6 pt-6 pb-4 border-b border-gray-100 flex-row items-center justify-between">
                         <Text className="text-primary font-bold text-xl">
-                            Book for someone else
+                            {title}
                         </Text>
                         <Pressable
                             onPress={onClose}

@@ -12,7 +12,8 @@ export interface TripSummaryCardProps {
     waitingDuration: number;
     fareAmount: number;
     serviceFeeAmount: number;
-    netEarnings: number;
+    /** Equals fareAmount; the service fee is charged separately against service credits, not deducted from this. */
+    earnings: number;
     onDone: () => void;
 }
 
@@ -23,7 +24,7 @@ export function TripSummaryCard({
     waitingDuration,
     fareAmount,
     serviceFeeAmount,
-    netEarnings,
+    earnings,
     onDone,
 }: TripSummaryCardProps) {
     return (
@@ -59,14 +60,18 @@ export function TripSummaryCard({
                         <Text className="text-primary text-sm">Final fare</Text>
                         <Text className="text-primary font-medium text-sm">{formatCurrency(fareAmount)}</Text>
                     </View>
-                    <View className="flex-row justify-between mb-3 pb-3 border-b border-gray-200">
-                        <Text className="text-secondary text-sm">Service fee</Text>
-                        <Text className="text-secondary text-sm">-{formatCurrency(serviceFeeAmount)}</Text>
-                    </View>
                     <View className="flex-row justify-between">
                         <Text className="text-primary font-bold">You earned</Text>
-                        <Text className="text-success font-bold text-lg">{formatCurrency(netEarnings)}</Text>
+                        <Text className="text-success font-bold text-lg">{formatCurrency(earnings)}</Text>
                     </View>
+                </View>
+
+                {/* Shown separately from the earnings breakdown above: this is a
+                    charge against the driver's service-credit balance, not a
+                    deduction from trip earnings. */}
+                <View className="w-full flex-row justify-between px-2 mb-6">
+                    <Text className="text-secondary text-xs">Service fee (from service credits)</Text>
+                    <Text className="text-secondary text-xs">{formatCurrency(serviceFeeAmount)}</Text>
                 </View>
             </View>
 

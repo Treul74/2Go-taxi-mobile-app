@@ -4,12 +4,14 @@ import { insforge } from '@/lib/insforge';
 import { NavigationProvider } from '@/navigation/NavigationEngine/providers/NavigationProvider';
 import { useAuthStore } from '@/state/authStore';
 import { AccountsLoadError, useUserStore } from '@/state/userStore';
+import { cancelPendingAccountDeletion } from '@/services/support';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
+import { LocationPermissionBanner } from '@/components/ui/LocationPermissionBanner';
 import { ActivityIndicator, Alert, Platform, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -79,6 +81,17 @@ export default function RootLayout() {
       // Also re-fetches the drivers row and demotes role 'driver' -> 'passenger'
       // when it's no longer 'approved' (see userStore.loadAccounts).
       try {
+        // Launched without a network: hydrate() kept the session but couldn't
+        // renew it (no access token, no user id). Renew it first — account
+        // lookups without a token would read as "no account" and sign the
+        // user out. A rejection here signs out (refreshSession flips
+        // `authed`, which re-runs this effect); no answer joins the normal
+        // reconnecting/retry path below.
+        if (!useAuthStore.getState().authUserId) {
+          const renewed = await useAuthStore.getState().refreshSession();
+          if (cancelled || !useAuthStore.getState().authed) return;
+          if (!renewed) throw new AccountsLoadError(new Error('Session renewal pending'), 'customer-account');
+        }
         await useUserStore.getState().loadAccounts();
       } catch (err) {
         if (cancelled) return;
@@ -136,6 +149,16 @@ export default function RootLayout() {
       autoRetryCount.current = 0;
       setRetryingAccountLoad(false);
       setSessionCheck('ok');
+
+      // Signing back in during the 14-day grace period cancels a pending
+      // account deletion (see request_account_deletion()).
+      cancelPendingAccountDeletion()
+        .then((wasCancelled) => {
+          if (wasCancelled) {
+            Alert.alert('Welcome back', 'Your account deletion has been cancelled. Your account stays active.');
+          }
+        })
+        .catch(() => {});
     })();
 
     return () => {
@@ -193,6 +216,13 @@ export default function RootLayout() {
       <NavigationProvider>
         <SafeAreaProvider>
           <StatusBar style="dark" />
+          {/* Location banner sits in layout flow above every screen; the
+              nested SafeAreaProvider re-measures insets for the screens
+              below it, so headers, back buttons and map controls move down
+              with it instead of being covered. */}
+          <View className="flex-1">
+          <LocationPermissionBanner enabled={appReady && authed} />
+          <SafeAreaProvider>
           {hydrated ? (
             <Stack
               screenOptions={{
@@ -220,6 +250,7 @@ export default function RootLayout() {
               <Stack.Protected guard={authed && sessionReady}>
                 <Stack.Screen name="(customer)" options={{ headerShown: false }} />
                 <Stack.Screen name="(driver)" options={{ headerShown: false }} />
+                <Stack.Screen name="help" options={{ headerShown: false }} />
                 <Stack.Screen
                   name="rating/driver"
                   options={{
@@ -243,6 +274,8 @@ export default function RootLayout() {
           ) : (
             <View className="flex-1 items-center justify-center bg-background" />
           )}
+          </SafeAreaProvider>
+          </View>
 
           {/* Covers the (unguarded, empty) index route while the account
               check runs, so a deleted/suspended account never flashes the app. */}

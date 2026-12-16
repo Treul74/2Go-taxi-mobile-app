@@ -110,36 +110,33 @@ export default function RideSummaryScreen() {
               />
             </View>
             
-            {/* Route details */}
-            <View className="bg-gray-50 rounded-3xl p-4 mb-4">
-              {/* Pickup */}
-              <View className="flex-row items-start mb-3">
-                <View className="w-6 items-center">
-                  <View className="w-3 h-3 rounded-full bg-success border-2 border-white shadow-sm" />
-                  <View className="w-0.5 h-10 bg-gray-200 mt-1" />
-                </View>
-                <View className="ml-3 flex-1">
-                  <Text className="text-secondary text-xs">PICKUP</Text>
-                  <Text className="text-primary font-medium">
-                    {formatDisplayAddress(ride.pickup.address)}
-                  </Text>
-                </View>
+            {/* Pickup */}
+            <View className="flex-row items-start py-3 border-t border-gray-100">
+              <View className="w-6 items-center">
+                <View className="w-3 h-3 rounded-full bg-success border-2 border-white shadow-sm" />
+                <View className="w-0.5 h-10 bg-gray-200 mt-1" />
               </View>
-              
-              {/* Destination */}
-              <View className="flex-row items-start">
-                <View className="w-6 items-center">
-                  <View className="w-3 h-3 rounded-full bg-accent border-2 border-white shadow-sm" />
-                </View>
-                <View className="ml-3 flex-1">
-                  <Text className="text-secondary text-xs">DROP-OFF</Text>
-                  <Text className="text-primary font-medium">
-                    {formatDisplayAddress(ride.destination.address)}
-                  </Text>
-                </View>
+              <View className="ml-3 flex-1">
+                <Text className="text-secondary text-xs">PICKUP</Text>
+                <Text className="text-primary font-medium">
+                  {formatDisplayAddress(ride.pickup.address)}
+                </Text>
               </View>
             </View>
-            
+
+            {/* Destination */}
+            <View className="flex-row items-start py-3 border-t border-gray-100">
+              <View className="w-6 items-center">
+                <View className="w-3 h-3 rounded-full bg-accent border-2 border-white shadow-sm" />
+              </View>
+              <View className="ml-3 flex-1">
+                <Text className="text-secondary text-xs">DROP-OFF</Text>
+                <Text className="text-primary font-medium">
+                  {formatDisplayAddress(ride.destination.address)}
+                </Text>
+              </View>
+            </View>
+
             {/* Fare */}
             {ride.fare != null && (
               <View className="flex-row items-center justify-between py-3 border-t border-gray-100">

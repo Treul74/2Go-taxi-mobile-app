@@ -15,7 +15,7 @@ import { useDriverTelemetryPing } from '@/features/driver/hooks';
 import { calculateDistanceKm } from '@/lib/distance';
 import * as GPSManager from '@/navigation/NavigationEngine/GPSManager';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
-import { useActiveRoute, useDriverLocation, useHeading } from '@/navigation/NavigationEngine/NavigationHooks';
+import { useActiveRoute, useDriverGpsLocation, useDriverLocation, useHeading } from '@/navigation/NavigationEngine/NavigationHooks';
 import { fetchRoute } from '@/navigation/NavigationEngine/RouteEngine';
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
 import { useNavigationStore } from '@/navigation/NavigationEngine/NavigationStore';
@@ -41,10 +41,10 @@ export default function DriverTripScreen() {
         waitingDuration,
         startTrip,
         completeTrip,
+        confirmDropoffArrival,
         updateLocation,
-        vehicleType,
     } = useDriverStore(
-    useShallow((s) => ({ currentTrip: s.currentTrip, tripStatus: s.tripStatus, tripStartTime: s.tripStartTime, waitingDuration: s.waitingDuration, startTrip: s.startTrip, completeTrip: s.completeTrip, updateLocation: s.updateLocation, vehicleType: s.vehicleType })),
+    useShallow((s) => ({ currentTrip: s.currentTrip, tripStatus: s.tripStatus, tripStartTime: s.tripStartTime, waitingDuration: s.waitingDuration, startTrip: s.startTrip, completeTrip: s.completeTrip, confirmDropoffArrival: s.confirmDropoffArrival, updateLocation: s.updateLocation })),
   );
     const navigation = useNavigation();
 
@@ -52,20 +52,41 @@ export default function DriverTripScreen() {
     // state (matches app/(driver)/navigation.tsx's migration pattern; see
     // NavigationEngine/Architecture.md's Rollout plan step 6).
     const driverLocation = useDriverLocation();
+    // The real GPS position (never matched onto the route) — what gets
+    // published to the backend; driverLocation is the on-map position.
+    const driverGpsLocation = useDriverGpsLocation();
     const heading = useHeading();
     const route = useActiveRoute();
     const routeCoordinates = route?.path ?? [];
 
     const [elapsedTime, setElapsedTime] = useState(0);
     const [isCalculating, setIsCalculating] = useState(false);
+    const [isConfirmingDropoffArrival, setIsConfirmingDropoffArrival] = useState(false);
 
     // Actual GPS distance travelled so far this trip (accumulated from
     // consecutive location fixes below), used only for the final fare
-    // calculation at trip completion — never displayed live.
-    const distanceTraveledRef = useRef(0);
-    const lastGpsPointRef = useRef<{ latitude: number; longitude: number; accuracy: number | null; timestamp: number } | null>(null);
+    // calculation at trip completion — never displayed live. Seeded from
+    // currentTrip.telemetryDistanceKm/telemetryCheckpoint when this mount is
+    // a restore (restoreActiveTrip(), after an app restart mid-trip) rather
+    // than a fresh accept, so this local counter resumes instead of starting
+    // over — belt-and-suspenders only: the server's own accumulated total
+    // (migrations/20261210130000_trip-distance-persistence.sql) is what
+    // actually decides the fare at completion, restart or not. useRef's
+    // initial value is only read on this first render, which is exactly when
+    // currentTrip already carries the restore data.
+    const distanceTraveledRef = useRef(currentTrip?.telemetryDistanceKm ?? 0);
+    const lastGpsPointRef = useRef<{ latitude: number; longitude: number; accuracy: number | null; timestamp: number } | null>(
+        currentTrip?.telemetryCheckpoint
+            ? {
+                latitude: currentTrip.telemetryCheckpoint.lat,
+                longitude: currentTrip.telemetryCheckpoint.lng,
+                accuracy: currentTrip.telemetryCheckpoint.accuracyM,
+                timestamp: currentTrip.telemetryCheckpoint.atMs,
+            }
+            : null
+    );
 
-    useDriverTelemetryPing(currentTrip?.id, driverLocation, heading ?? 0);
+    useDriverTelemetryPing(currentTrip?.id, driverGpsLocation, heading ?? 0);
 
     // Start trip when component mounts
     useEffect(() => {
@@ -180,10 +201,10 @@ export default function DriverTripScreen() {
     // NavigationStore intentionally isn't written back to driverStore on its
     // own (Architecture.md's "Relationship to existing stores").
     useEffect(() => {
-        if (driverLocation) {
-            updateLocation(driverLocation.latitude, driverLocation.longitude);
+        if (driverGpsLocation) {
+            updateLocation(driverGpsLocation.latitude, driverGpsLocation.longitude);
         }
-    }, [driverLocation, updateLocation]);
+    }, [driverGpsLocation, updateLocation]);
 
     // Fetch route to destination for in-app navigation. Routing goes
     // entirely through RouteEngine — the only file allowed to fetch/cache
@@ -262,7 +283,9 @@ export default function DriverTripScreen() {
         return arrival.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }, [distance, now]);
 
-    if (!currentTrip || !vehicleType) {
+    // Only the trip itself gates rendering. Online state (and the vehicleType
+    // it sets) must not: a trip restored after a restart runs while offline.
+    if (!currentTrip) {
         return null;
     }
 
@@ -296,6 +319,20 @@ export default function DriverTripScreen() {
         // currentTrip stays set until finishTrip() (called from the summary
         // screen) so this navigation doesn't race the "no active trip" redirect.
         router.replace('/(driver)/trip-summary');
+    };
+
+    // Confirm arrival at drop-off: a delivery-only step between "in
+    // progress" and "confirm package delivered", distinct from
+    // completeTrip() (see driverStore.confirmDropoffArrival()). Taxi never
+    // reaches this -- its DriverActiveTripCard below always renders the
+    // completion slider directly.
+    const handleConfirmDropoffArrival = async () => {
+        setIsConfirmingDropoffArrival(true);
+        const success = await confirmDropoffArrival();
+        setIsConfirmingDropoffArrival(false);
+        if (!success) {
+            Alert.alert('Error', 'Could not confirm arrival. Please check your connection and try again.');
+        }
     };
 
     const handleCallCustomer = () => {
@@ -353,21 +390,43 @@ export default function DriverTripScreen() {
                 <NavigationControls />
             </View>
 
-            {/* Speed display and bottom card */}
-            <DriverActiveTripCard
-                distance={`${distance} km`}
-                arrivalTime={arrivalTime}
-                duration={formatTime(elapsedTime)}
-                customerName={currentTrip.customerName}
-                customerRating={currentTrip.customerRating}
-                pickupAddress={currentTrip.pickup?.address}
-                destinationAddress={currentTrip.destination.address}
-                fare={currentTrip.estimatedFare}
-                sliderLabel="SLIDE TO COMPLETE TRIP"
-                onSliderComplete={handleSliderComplete}
-                onCallCustomer={handleCallCustomer}
-                onChatCustomer={handleChatCustomer}
-            />
+            {/* Speed display and bottom card. A delivery still mid-route to
+                drop-off (orderType === 'delivery' && !dropoffArrivedAt)
+                gets an extra "confirm arrival" slider before the completion
+                one below -- Taxi (orderType === 'ride') always goes straight
+                to completion, exactly as before this feature existed. */}
+            {currentTrip.orderType === 'delivery' && !currentTrip.dropoffArrivedAt ? (
+                <DriverActiveTripCard
+                    distance={`${distance} km`}
+                    arrivalTime={arrivalTime}
+                    duration={formatTime(elapsedTime)}
+                    customerName={currentTrip.customerName}
+                    customerRating={currentTrip.customerRating}
+                    pickupAddress={currentTrip.pickup?.address}
+                    destinationAddress={currentTrip.destination.address}
+                    fare={currentTrip.estimatedFare}
+                    sliderLabel="Slide to Confirm Arrival"
+                    onSliderComplete={handleConfirmDropoffArrival}
+                    onCallCustomer={handleCallCustomer}
+                    onChatCustomer={handleChatCustomer}
+                    isLoadingAction={isConfirmingDropoffArrival}
+                />
+            ) : (
+                <DriverActiveTripCard
+                    distance={`${distance} km`}
+                    arrivalTime={arrivalTime}
+                    duration={formatTime(elapsedTime)}
+                    customerName={currentTrip.customerName}
+                    customerRating={currentTrip.customerRating}
+                    pickupAddress={currentTrip.pickup?.address}
+                    destinationAddress={currentTrip.destination.address}
+                    fare={currentTrip.estimatedFare}
+                    sliderLabel={currentTrip.orderType === 'delivery' ? 'Slide to Confirm Delivered' : 'SLIDE TO COMPLETE TRIP'}
+                    onSliderComplete={handleSliderComplete}
+                    onCallCustomer={handleCallCustomer}
+                    onChatCustomer={handleChatCustomer}
+                />
+            )}
 
         </View>
     );

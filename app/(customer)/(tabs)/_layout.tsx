@@ -1,22 +1,46 @@
 import { colors } from '@/constants/theme';
 import '@/lib/polyfills';
 import { usePollWhileActive } from '@/hooks/usePollWhileActive';
-import { useMessagingStore } from '@/state';
+import { useMessagingStore, useRideStore } from '@/state';
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
-import React from 'react';
+import React, { useCallback } from 'react';
 import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const UNREAD_BADGE_POLL_MS = 15000;
 
 export default function CustomerTabLayout() {
-    const conversations = useMessagingStore((state) => state.conversations);
-    const loadConversations = useMessagingStore((state) => state.loadConversations);
-    const totalUnread = conversations.reduce((sum, c) => sum + c.unreadCount, 0);
+    const unreadByOrder = useMessagingStore((state) => state.unreadByOrder);
+    const loadUnreadSummary = useMessagingStore((state) => state.loadUnreadSummary);
+    const refreshUnreadForOrder = useMessagingStore((state) => state.refreshUnreadForOrder);
+    const openThreadId = useMessagingStore((state) => state.openThreadId);
+    const totalUnread = Object.values(unreadByOrder).reduce((sum, count) => sum + count, 0);
 
-    // Unread badge: polls only while the app is in the foreground.
-    usePollWhileActive(loadConversations, UNREAD_BADGE_POLL_MS);
+    // A driver can only message the customer on a matched order, so the badge
+    // is polled only while one is active (accepted / in progress).
+    const activeOrderId = useRideStore((state) =>
+        state.status === 'active' && state.activeTrip ? state.activeTrip.id : null
+    );
+
+    // Unread badge: a lightweight order-id + unread-count summary only (no
+    // participant details, no message history) once here and again whenever
+    // the app returns to the foreground -- no polling while idle. The full
+    // conversation list is loaded separately, only when the Messages tab
+    // itself is opened (see MessagesScreen.tsx).
+    usePollWhileActive(loadUnreadSummary, null);
+
+    // During an active ride, re-read only that order's unread count. Paused
+    // while that order's chat is open (the chat screen polls it itself); the
+    // poll restarts with an immediate refresh when the chat closes.
+    const refreshActiveOrderUnread = useCallback(() => {
+        if (activeOrderId) void refreshUnreadForOrder(activeOrderId);
+    }, [activeOrderId, refreshUnreadForOrder]);
+    usePollWhileActive(
+        refreshActiveOrderUnread,
+        UNREAD_BADGE_POLL_MS,
+        activeOrderId !== null && openThreadId !== activeOrderId
+    );
 
     const insets = useSafeAreaInsets();
 

@@ -1,5 +1,4 @@
-import { Card } from '@/components/ui';
-import { RideActionSlider } from '@/components/ui';
+import { Button, Card, RideActionSlider } from '@/components/ui';
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Text, View } from 'react-native';
@@ -12,6 +11,11 @@ export interface WaitingForCustomerCardProps {
     startTripAttempt: number;
     startTripRetry: { attempt: number; maxAttempts: number } | null;
     onStartTrip: () => void;
+    /** Opens the cancel-ride flow (e.g. the customer didn't show up). */
+    onCancelTrip?: () => void;
+    /** Defaults to Taxi's existing copy -- pass a delivery-specific title/sliderLabel to relabel without touching Taxi's call site. */
+    title?: string;
+    sliderLabel?: string;
 }
 
 export function WaitingForCustomerCard({
@@ -22,6 +26,9 @@ export function WaitingForCustomerCard({
     startTripAttempt,
     startTripRetry,
     onStartTrip,
+    onCancelTrip,
+    title = 'Waiting for Customer',
+    sliderLabel = 'Slide to Start Trip',
 }: WaitingForCustomerCardProps) {
     const formatTime = (seconds: number) => {
         const mins = Math.floor(seconds / 60);
@@ -36,7 +43,7 @@ export function WaitingForCustomerCard({
                     <Ionicons name="hourglass-outline" size={40} color="#26344F" />
                 </View>
                 <Text className="text-primary font-bold text-xl mb-2">
-                    Waiting for Customer
+                    {title}
                 </Text>
                 <Text className="text-secondary text-center mb-2">
                     {customerName}
@@ -60,10 +67,15 @@ export function WaitingForCustomerCard({
                 )}
                 <RideActionSlider
                     key={`start-trip-${startTripAttempt}`}
-                    label="Slide to Start Trip"
+                    label={sliderLabel}
                     onComplete={onStartTrip}
                     isLoading={isStartingTrip}
                 />
+                {onCancelTrip && (
+                    <Button variant="ghost" onPress={onCancelTrip} disabled={isStartingTrip} fullWidth className="mt-3">
+                        Cancel Ride
+                    </Button>
+                )}
             </View>
         </Card>
     );

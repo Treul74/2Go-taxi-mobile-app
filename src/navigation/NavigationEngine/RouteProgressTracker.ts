@@ -5,15 +5,17 @@
  *
  * Purely orchestration, same module shape as `RouteEngine.ts`/`CameraController.ts`
  * (plain functions, reaches `useNavigationStore.getState()` directly, no
- * React) — the actual math lives in `RouteEngine.computeRouteProgress`/
- * `evaluateReroute`; this file's only job is calling them at the right time
+ * React) — the actual math lives in `RouteEngine.computeRouteProgress`,
+ * `routeSnapping.matchToPath` and `OffRouteMonitor`; this file's only job is calling them at the right time
  * and publishing the result. `NavigationProvider` is the intended (and, as
  * of this pass, only) caller, once per accepted GPS fix while a route and a
  * driver position both exist.
  */
 
 import { navigationEventBus } from './NavigationEvents';
-import { computeRouteProgress, evaluateReroute, snapToRoute } from './RouteEngine';
+import type { NavigationMode } from './NavigationModes';
+import { buildRerouteRequest, isRerouteResponseCurrent } from './OffRouteMonitor';
+import { computeRouteProgress, fetchRoute } from './RouteEngine';
 import { useNavigationStore } from './NavigationStore';
 import type { GPSFix, LatLng, RouteData } from './types';
 
@@ -26,66 +28,53 @@ export function applyRouteProgress(position: LatLng, route: RouteData): void {
  * Performance optimization (Phase 7F): the synchronous, once-per-GPS-tick
  * twin of calling `NavigationStore.setGpsFix(fix)` then
  * `applyRouteProgress(fix.coordinate, route)` separately — publishes both in
- * one store commit via `setGpsFixWithProgress`. Same final state as the two
- * separate calls; halves how often `CameraController`'s store subscription
- * (the one that matters today) re-evaluates during active navigation with a
- * route loaded, which was previously running twice per fix (once for the
- * fix, once for progress) instead of once.
+ * one store commit via `setGpsFixWithProgress`.
+ *
+ * `displayLocation` is the position the map shows: the fix matched onto
+ * the route when it is really on it, otherwise the raw fix
+ * (`routeSnapping.matchToPath`, run once by `NavigationProvider`). The
+ * raw fix itself is stored separately as `driverRawLocation`. Progress is
+ * computed from the raw fix against the detailed route path.
  */
-export function applyGpsFixWithProgress(fix: GPSFix, route: RouteData): void {
-  const snappedLocation = snapToRoute(fix.coordinate, route);
-  useNavigationStore.getState().setGpsFixWithProgress(fix, computeRouteProgress(fix.coordinate, route), snappedLocation);
+export function applyGpsFixWithProgress(fix: GPSFix, route: RouteData, displayLocation: LatLng, course?: number | null): void {
+  useNavigationStore.getState().setGpsFixWithProgress(fix, computeRouteProgress(fix.coordinate, route), displayLocation, course);
 }
 
 /**
- * Off-route check + reroute-if-needed, using `RouteEngine`'s pure gate
- * (`shouldReroute`) and network-capable combinator (`evaluateReroute`).
+ * Requests a new route for a confirmed deviation (see `OffRouteMonitor`)
+ * from the driver's raw GPS position to the active route's own destination,
+ * and applies it only if it is still current when it returns.
  *
- * `lastCheckedPositionRef` is caller-owned mutable state — per
- * `shouldReroute`'s own doc, "the caller owns this bit of state" so the
- * underlying function stays pure. The caller (`NavigationProvider`) resets
- * `.current` to `null` whenever the active route's id changes, so movement
- * tracking restarts cleanly against the new route instead of comparing
- * against a position measured on a route that no longer exists.
+ * - The destination comes from the route being replaced, so the trip's
+ *   pickup/drop-off never changes; mode and trip state are not touched.
+ * - A reply is discarded if the active route or navigation leg changed
+ *   while it was in flight (`isRerouteResponseCurrent`).
+ * - On success: the new route, route progress, remaining distance, ETA and
+ *   current instruction are published together; the camera keeps its
+ *   current mode/follow state (`setRoute` does not change either).
  *
- * Network errors are swallowed here (dev-logged only): a failed reroute
- * fetch must never crash the GPS tick that triggered it. Per
- * `evaluateReroute`'s own doc, the correct fallback for "reroute needed but
- * the fetch failed" is identical to "no reroute needed" — keep driving on
- * the current route — so there is no separate error-handling branch beyond
- * not touching the store.
+ * Resolves to whether a new route was applied. Network errors are swallowed
+ * (dev-logged): a failed reroute keeps the current route, and the monitor
+ * will try again after its cooldown if the driver is still off route.
  */
-export async function checkAndReroute(
-  position: LatLng,
-  route: RouteData,
-  lastCheckedPositionRef: { current: LatLng | null }
-): Promise<void> {
-  if (!lastCheckedPositionRef.current) {
-    lastCheckedPositionRef.current = position;
-    return;
-  }
-  const previousChecked = lastCheckedPositionRef.current;
-  lastCheckedPositionRef.current = position;
-
+export async function rerouteFromRawPosition(rawPosition: LatLng, route: RouteData, mode: NavigationMode): Promise<boolean> {
+  const request = buildRerouteRequest(rawPosition, route, mode);
   try {
-    const fresh = await evaluateReroute(position, previousChecked, route);
-    if (fresh) {
-      useNavigationStore.getState().setRoute(fresh);
-      // `setRoute` alone resets `currentStep`/`currentInstruction` to the
-      // fresh route's first step as a placeholder (its own documented
-      // behavior) — recomputing progress immediately against `fresh`,
-      // rather than waiting for the next ambient GPS tick, is what makes
-      // the reroute land smoothly: distance/duration/current-step snap to
-      // correct values in the same moment the new route appears instead of
-      // lagging up to one GPS interval (~1s at driverBestNavigation) behind
-      // it. `position` is reused rather than re-read from the store since
-      // it's the same fix this whole check already ran against.
-      applyRouteProgress(position, fresh);
-      navigationEventBus.emit('ROUTE_RECALCULATED', { routeId: fresh.id, reason: 'off-route' });
+    const fresh = await fetchRoute(request.origin, request.destination, { forceRefresh: true });
+    const state = useNavigationStore.getState();
+    if (!fresh || !isRerouteResponseCurrent(request, { routeId: state.route?.id ?? null, mode: state.mode })) {
+      return false;
     }
+    state.setRoute(fresh);
+    // Progress from the newest raw position, so distance/ETA/step are right
+    // the moment the new route appears instead of one fix later.
+    applyRouteProgress(useNavigationStore.getState().driverRawLocation ?? request.origin, fresh);
+    navigationEventBus.emit('ROUTE_RECALCULATED', { routeId: fresh.id, reason: 'off-route' });
+    return true;
   } catch (error) {
     if (__DEV__) {
       console.warn('[RouteProgressTracker] reroute fetch failed, keeping current route', error);
     }
+    return false;
   }
 }

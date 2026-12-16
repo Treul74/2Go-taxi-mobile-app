@@ -1,7 +1,24 @@
+import { isInvalidTokenError } from '@/lib/auth';
 import { insforge } from '@/lib/insforge';
+import { useAuthStore } from '@/state/authStore';
+import { useUserStore } from '@/state/userStore';
 import type { DriverInfo, Location, PaymentMethod, VehicleType } from '@/types';
-import type { RideHistoryItem, RideHistoryStatus } from '@/features/customer/types';
+import type { CancellationReason, RideHistoryItem, RideHistoryStatus } from '@/features/customer/types';
 import { fetchCustomerAccount } from '@/services/accounts';
+
+/**
+ * The signed-in customer's id, reused from userStore (populated once at
+ * startup by loadAccounts()) instead of re-querying `customers` on every
+ * call. Falls back to a fresh fetchCustomerAccount() lookup only when the
+ * cached id is genuinely unavailable (e.g. the store hasn't hydrated yet) --
+ * never a second source of truth, just a last resort.
+ */
+export async function resolveCustomerId(): Promise<string | null> {
+  const cached = useUserStore.getState().customerAccount?.id;
+  if (cached) return cached;
+  const customer = await fetchCustomerAccount();
+  return customer?.id ?? null;
+}
 
 /**
  * Customer-side order lifecycle against InsForge.
@@ -37,9 +54,33 @@ export interface OrderUpdatePayload {
   driver_arrived_at: string | null;
   accepted_at: string | null;
   completed_at: string | null;
+  /** Delivery only: the courier confirmed arrival at drop-off (status stays 'in_progress'). Not in ORDER_UPDATE_COLUMNS, so Taxi's poll never selects it. */
+  dropoff_arrived_at?: string | null;
   fare_amount: number | string | null;
   updated_at: string | null;
+  /** 'driver' while an order is back in dispatch after its driver cancelled. */
+  cancelled_by?: 'customer' | 'driver' | 'system' | null;
+  cancellation_reason?: string | null;
+  /** How many times an assigned driver cancelled and the order was re-dispatched. */
+  reassignment_count?: number | null;
+  /** Set when the search ended without a driver ('no_drivers_available'). */
+  expired_reason?: string | null;
 }
+
+/** Columns of an order row that mirror the realtime payload (used by the polling fallback). Exported so deliveryOrders.ts's own status fetchers (pending/accepted/in_progress recovery + detail lookup for the Order Status screen) select the exact same shape instead of a second, divergent column list. */
+export const ORDER_UPDATE_COLUMNS =
+  'id, status, driver_id, driver_heading, driver_current_lat, driver_current_lng, estimated_arrival_minutes, distance_to_pickup_km, trip_started_at, driver_arrived_at, accepted_at, completed_at, fare_amount, updated_at, cancelled_by, cancellation_reason, reassignment_count, expired_reason';
+
+/** Result codes returned by customer_cancel_order. */
+export type CustomerCancelCode =
+  | 'OK'
+  | 'ALREADY_CANCELLED'
+  | 'INVALID_REASON'
+  | 'NOT_CUSTOMER'
+  | 'NOT_FOUND'
+  | 'TRIP_IN_PROGRESS'
+  | 'ORDER_COMPLETED'
+  | 'ORDER_CLOSED';
 
 export interface CreateOrderInput {
   pickup: Location;
@@ -69,8 +110,8 @@ interface InsertedOrderRow {
 export async function createOrder(
   input: CreateOrderInput
 ): Promise<{ order: CreatedOrder | null; errorMessage: string | null }> {
-  const customer = await fetchCustomerAccount();
-  if (!customer) {
+  const customerId = await resolveCustomerId();
+  if (!customerId) {
     return { order: null, errorMessage: 'You need to be signed in to book a ride.' };
   }
 
@@ -80,7 +121,7 @@ export async function createOrder(
     .from('orders')
     .insert([
       {
-        customer_id: customer.id,
+        customer_id: customerId,
         status: 'pending',
         pickup_address: input.pickup.address,
         pickup_lat: input.pickup.latitude,
@@ -115,23 +156,40 @@ export async function createOrder(
   };
 }
 
-/** Marks the order cancelled. */
-export async function cancelOrder(orderId: string): Promise<{ errorMessage: string | null }> {
+/**
+ * Cancels the customer's order through customer_cancel_order, which checks
+ * the order is still searching or assigned (never in progress or finished),
+ * stores the reason and server time, and closes any open driver offer.
+ * A retry of an already-cancelled order reports success.
+ */
+export async function cancelOrder(
+  orderId: string,
+  reason?: CancellationReason
+): Promise<{ code: CustomerCancelCode | null; errorMessage: string | null }> {
+  const cancel = () =>
+    insforge.database.rpc('customer_cancel_order', { p_order_id: orderId, p_reason: reason ?? null });
+
+  let { data, error } = await cancel();
+  if (isInvalidTokenError(error) && (await useAuthStore.getState().refreshSession())) {
+    ({ data, error } = await cancel());
+  }
+
+  if (error) return { code: null, errorMessage: error.message };
+  const code = data as CustomerCancelCode;
+  if (code === 'OK' || code === 'ALREADY_CANCELLED') return { code, errorMessage: null };
+  return { code, errorMessage: `Could not cancel the ride (${code}).` };
+}
+
+/** Current state of one of the customer's orders, in the realtime payload's shape (polling fallback). */
+export async function fetchOrderUpdate(orderId: string): Promise<OrderUpdatePayload | null> {
   const { data, error } = await insforge.database
     .from('orders')
-    .update({
-      status: 'cancelled',
-      cancelled_at: new Date().toISOString(),
-      cancelled_by: 'customer',
-    })
+    .select(ORDER_UPDATE_COLUMNS)
     .eq('id', orderId)
-    .select('id')
-    .single<{ id: string }>();
+    .maybeSingle<OrderUpdatePayload>();
 
-  if (error || !data) {
-    return { errorMessage: error?.message ?? 'Could not cancel the ride.' };
-  }
-  return { errorMessage: null };
+  if (error || !data) return null;
+  return data;
 }
 
 /** Updates an active order's pickup location after the customer edits it during matching. */
@@ -153,19 +211,31 @@ export async function updateOrderPickup(orderId: string, pickup: Location): Prom
 // not detach another order's handler.
 const orderListeners = new Map<string, (payload: OrderUpdatePayload) => void>();
 
+/** True while this order's realtime listener is attached (subscribe succeeded and not yet left). */
+export function isSubscribedToOrder(orderId: string): boolean {
+  return orderListeners.has(orderId);
+}
+
 /**
  * Subscribes to the order's realtime channel and invokes onUpdate for every
- * 'order_updated' event. Returns an error message, or null on success.
+ * 'order_updated' event. Returns an error message, or null on success (or if
+ * already subscribed). Never throws: a socket or authorization failure is
+ * returned as a message so the caller can fall back to polling.
  */
 export async function subscribeToOrderUpdates(
   orderId: string,
   onUpdate: (update: OrderUpdatePayload) => void
 ): Promise<string | null> {
-  await insforge.realtime.connect();
+  if (orderListeners.has(orderId)) return null;
 
-  const response = await insforge.realtime.subscribe(`order:${orderId}`);
-  if (!response.ok) {
-    return response.error?.message ?? 'Could not subscribe to order updates.';
+  try {
+    await insforge.realtime.connect();
+    const response = await insforge.realtime.subscribe(`order:${orderId}`);
+    if (!response.ok) {
+      return response.error?.message ?? 'Could not subscribe to order updates.';
+    }
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Could not connect to realtime.';
   }
 
   const listener = (payload: OrderUpdatePayload) => {
@@ -229,15 +299,16 @@ export async function fetchCustomerOrderHistory(
   options: { limit?: number; offset?: number } = {}
 ): Promise<RideHistoryItem[]> {
   const { limit = RIDE_HISTORY_PAGE_SIZE, offset = 0 } = options;
-  const customer = await fetchCustomerAccount();
-  if (!customer) return [];
+  const customerId = await resolveCustomerId();
+  if (!customerId) return [];
 
   const { data, error } = await insforge.database
     .from('orders')
     .select(
       'id, status, pickup_address, pickup_lat, pickup_lng, dropoff_address, dropoff_lat, dropoff_lng, fare_amount, base_fare, vehicle_type, trip_started_at, completed_at, cancelled_at, created_at, drivers(id, first_name, last_name, phone_number, profile_photo_url, rating, total_completed_rides), ratings(rating)'
     )
-    .eq('customer_id', customer.id)
+    .eq('customer_id', customerId)
+    .eq('order_type', 'ride')
     .in('status', ['completed', 'cancelled'])
     .order('created_at', { ascending: false })
     .range(offset, offset + limit - 1)
@@ -336,4 +407,82 @@ export async function fetchOrderDriver(driverId: string): Promise<AssignedDriver
       plate: data.license_plate ?? '',
     },
   };
+}
+
+/** The customer's open order (searching, assigned or on trip), as read back on app start. */
+export interface ActiveCustomerOrder extends OrderUpdatePayload {
+  pickup_address: string | null;
+  pickup_lat: number | null;
+  pickup_lng: number | null;
+  dropoff_address: string | null;
+  dropoff_lat: number | null;
+  dropoff_lng: number | null;
+  vehicle_type: VehicleType | null;
+  payment_method: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+const ACTIVE_CUSTOMER_ORDER_COLUMNS = `${ORDER_UPDATE_COLUMNS}, pickup_address, pickup_lat, pickup_lng, dropoff_address, dropoff_lat, dropoff_lng, vehicle_type, payment_method, expires_at, created_at`;
+
+/**
+ * Reads back the customer's newest open order of `orderType` so a restarted
+ * or crashed app can resume it. Scoped by type: a Delivery order must never
+ * be resumed as a Taxi ride (or vice versa). A 'pending' order whose search
+ * window already ended is not returned (the server is about to expire it).
+ * `order` is null when there is nothing to resume; `errorMessage` is set on a
+ * failed request.
+ */
+export async function fetchActiveCustomerOrder(
+  customerId: string,
+  orderType: 'ride' | 'delivery'
+): Promise<{ order: ActiveCustomerOrder | null; errorMessage: string | null }> {
+  const fetchOrder = () =>
+    insforge.database
+      .from('orders')
+      .select(ACTIVE_CUSTOMER_ORDER_COLUMNS)
+      .eq('customer_id', customerId)
+      .eq('order_type', orderType)
+      .in('status', ['pending', 'accepted', 'in_progress'])
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle<ActiveCustomerOrder>();
+
+  let { data, error } = await fetchOrder();
+  if (isInvalidTokenError(error) && (await useAuthStore.getState().refreshSession())) {
+    ({ data, error } = await fetchOrder());
+  }
+
+  if (error) return { order: null, errorMessage: error.message };
+  if (!data) return { order: null, errorMessage: null };
+  if (data.status === 'pending' && data.expires_at && new Date(data.expires_at).getTime() <= Date.now()) {
+    return { order: null, errorMessage: null };
+  }
+  return { order: data, errorMessage: null };
+}
+
+/**
+ * Reads one Taxi order of the signed-in customer by id, in any status -- the
+ * recovery check for a locally recorded booking. RLS limits it to the
+ * customer's own orders, so `order` null with no error means "not yours or
+ * gone". `errorMessage` is set on a failed request (never read as "gone").
+ */
+export async function fetchCustomerOrderById(
+  orderId: string,
+  orderType: 'ride' | 'delivery' = 'ride'
+): Promise<{ order: ActiveCustomerOrder | null; errorMessage: string | null }> {
+  const fetchOrder = () =>
+    insforge.database
+      .from('orders')
+      .select(ACTIVE_CUSTOMER_ORDER_COLUMNS)
+      .eq('id', orderId)
+      .eq('order_type', orderType)
+      .maybeSingle<ActiveCustomerOrder>();
+
+  let { data, error } = await fetchOrder();
+  if (isInvalidTokenError(error) && (await useAuthStore.getState().refreshSession())) {
+    ({ data, error } = await fetchOrder());
+  }
+  if (error) return { order: null, errorMessage: error.message };
+  return { order: data ?? null, errorMessage: null };
 }

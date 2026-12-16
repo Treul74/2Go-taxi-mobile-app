@@ -1,4 +1,5 @@
 import { useNow } from '@/hooks/useNow';
+import { usePollWhileActive } from '@/hooks/usePollWhileActive';
 import { useShallow } from 'zustand/react/shallow';
 import type { MapVehicle, VehicleMarkerVariant } from '@/components/map';
 import { Map, ProvinceLabel } from '@/components/map';
@@ -8,7 +9,13 @@ import { BackButton, IconButton } from '@/components/ui';
 import { colors } from '@/constants/theme';
 import { useSnappedLocation } from '@/hooks/useSnappedLocation';
 import { calculateDistanceMeters } from '@/lib/distance';
-import { attachMap, recenterOnLocation, setChrome, setViewportSize } from '@/navigation/NavigationEngine/CameraController';
+import {
+  attachMap,
+  recenterOnLocation,
+  requestPreviewFit,
+  setChrome,
+  setViewportSize,
+} from '@/navigation/NavigationEngine/CameraController';
 import * as GPSManager from '@/navigation/NavigationEngine/GPSManager';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
 import { useNavigationMode } from '@/navigation/NavigationEngine/NavigationHooks';
@@ -17,12 +24,14 @@ import { useNavigationStore } from '@/navigation/NavigationEngine/NavigationStor
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
 import { findNearbyDrivers } from '@/features/customer/services/discoveryEngine';
 import { useRideStore, useSettingsStore } from '@/state';
+import { retryDeliveryRecovery, useDeliveryStore } from '@/state/deliveryStore';
+import { useBookingRecovery } from './useBookingRecovery';
 import type { Location as GeoLocation } from '@/types';
 import type { CancellationReason } from '@/features/customer/types';
 import { Ionicons } from '@expo/vector-icons';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useNavigation as useRootNavigation } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import {
   Easing,
   cancelAnimation,
@@ -33,7 +42,8 @@ import {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MatchingOverlay, RidePlannerSheet } from './booking';
+import { BookingRecoveryCard, DeliveryPlannerSheet, MatchingOverlay, RidePlannerSheet } from './booking';
+import { useBookingCardHeight } from './booking/useBookingCardLayout';
 import { ActiveTripCard, CancellationModal } from './trip';
 
 // Simulated nearby Driver vehicles shown idling around the customer
@@ -131,6 +141,7 @@ export function CustomerHome() {
   const insets = useSafeAreaInsets();
   const {
     status,
+    mode,
     activeTrip,
     pickup,
     destination,
@@ -144,8 +155,10 @@ export function CustomerHome() {
     setStatus,
     checkServiceAreaAvailable,
     fetchVehicleOptions,
+    dispatchNotice,
+    clearDispatchNotice,
   } = useRideStore(
-    useShallow((s) => ({ status: s.status, activeTrip: s.activeTrip, pickup: s.pickup, destination: s.destination, isPickupManual: s.isPickupManual, routeCoordinates: s.routeCoordinates, routeDurationMinutes: s.routeDurationMinutes, customerHex9: s.customerHex9, requestRide: s.requestRide, cancelRide: s.cancelRide, completeRide: s.completeRide, setStatus: s.setStatus, checkServiceAreaAvailable: s.checkServiceAreaAvailable, fetchVehicleOptions: s.fetchVehicleOptions })),
+    useShallow((s) => ({ status: s.status, mode: s.mode, activeTrip: s.activeTrip, pickup: s.pickup, destination: s.destination, isPickupManual: s.isPickupManual, routeCoordinates: s.routeCoordinates, routeDurationMinutes: s.routeDurationMinutes, customerHex9: s.customerHex9, requestRide: s.requestRide, cancelRide: s.cancelRide, completeRide: s.completeRide, setStatus: s.setStatus, checkServiceAreaAvailable: s.checkServiceAreaAvailable, fetchVehicleOptions: s.fetchVehicleOptions, dispatchNotice: s.dispatchNotice, clearDispatchNotice: s.clearDispatchNotice })),
   );
 
   const { h3DebugMode, toggleH3DebugMode } = useSettingsStore(
@@ -160,10 +173,29 @@ export function CustomerHome() {
   const navigationMode = useNavigationMode();
 
   // Vehicle classes/rates are admin-configured catalog data, not per-ride
-  // state -- fetch once when the home screen loads rather than per booking.
+  // state. Loads once here and again on every foreground resume, but
+  // fetchVehicleOptions() itself caches the result for VEHICLE_CLASSES_CACHE_MS
+  // (rideStore.ts) -- a resume within that window never calls the network.
+  usePollWhileActive(fetchVehicleOptions, null);
+
+  // Hides the bottom tab bar while the "Send a package" screen is active
+  // (rideStore mode === 'delivery') — this is the Home tab's own route, so
+  // setOptions on it directly controls the shared Tabs navigator's tab bar
+  // while Home is focused. Resets to the default (tabBarStyle from the
+  // Tabs layout's screenOptions) on mode change and on unmount, so normal
+  // bottom navigation is restored as soon as the screen is left.
+  const rootNavigation = useRootNavigation();
   useEffect(() => {
-    fetchVehicleOptions();
-  }, [fetchVehicleOptions]);
+    // setOptions's generic type doesn't know about bottom-tabs' tabBarStyle
+    // option (that type only exists on the bottom-tabs navigator's own typed
+    // hook) -- cast narrowly here rather than pulling in that extra type.
+    (rootNavigation.setOptions as (options: Record<string, unknown>) => void)({
+      tabBarStyle: mode === 'delivery' ? { display: 'none' } : undefined,
+    });
+    return () => {
+      (rootNavigation.setOptions as (options: Record<string, unknown>) => void)({ tabBarStyle: undefined });
+    };
+  }, [mode, rootNavigation]);
 
   // Checkpoint 1 (informational only): checked once, the first time the
   // customer's own GPS location is acquired after this screen mounts. Does
@@ -176,11 +208,21 @@ export function CustomerHome() {
   const hasCheckedHomeLocationRef = useRef(false);
 
   const [showCancellationModal, setShowCancellationModal] = useState(false);
-  const [isMapDragging, setIsMapDragging] = useState(false);
+  // Active-trip only: ActiveTripCard (trip tracking, outside the booking
+  // fix) keeps its existing slide/fade while the map is dragged. Booking
+  // cards and the floating buttons never read this — they stay fixed.
+  const [isActiveTripMapDragging, setIsActiveTripMapDragging] = useState(false);
   const [mapType, setMapType] = useState<'standard' | 'terrain' | 'hybrid'>('standard');
   const [showH3Grid, setShowH3Grid] = useState(false);
   const [matchingPhase, setMatchingPhase] = useState<'searching' | 'expanded'>('searching');
   const mapRef = useRef<any>(null);
+
+  // The map's own onMapReady — CameraController never fits before it.
+  const isMapReadyRef = useRef(false);
+  const handleMapReady = useCallback(() => {
+    isMapReadyRef.current = true;
+    requestPreviewFit();
+  }, []);
 
   // Attaches this screen's own map ref to CameraController — the same
   // attachMap/detachMap wiring <NavigationMap/> does internally, reused
@@ -202,6 +244,14 @@ export function CustomerHome() {
         animateCamera: (camera, options) => {
           mapRef.current?.animateCamera?.(camera, options.duration);
         },
+        // Booking route fit (PREVIEW/MATCHING): CameraController calls the
+        // map's native fitToCoordinates with padding for the area above the
+        // booking card — see PreviewFit.ts. Still CameraController's call,
+        // never this screen's.
+        fitToCoordinates: (points, options) => {
+          mapRef.current?.fitToCoordinates?.(points, options);
+        },
+        isReady: () => isMapReadyRef.current,
       });
       return detach;
     }, [])
@@ -286,8 +336,19 @@ export function CustomerHome() {
   // reverse — MATCHING+ once a driver is matched is handed off to
   // app/(customer)/trip.tsx, which continues the same replay pattern from
   // wherever this leaves it.
+  //
+  // A driver cancellation brings an assigned booking back to 'matching' while
+  // the mode is still DRIVER_TO_PICKUP / ARRIVED_PICKUP; the engine only
+  // allows those to go to IDLE, so step back through IDLE -> PREVIEW ->
+  // MATCHING. The same pre-pickup modes go to IDLE when 2Go ends the booking.
   useEffect(() => {
+    const isPrePickupMode = (mode: NavigationMode) =>
+      mode === NavigationMode.DRIVER_TO_PICKUP || mode === NavigationMode.ARRIVED_PICKUP;
+
     if (status === 'matching') {
+      if (isPrePickupMode(useNavigationStore.getState().mode)) {
+        safeTransition(() => navigation.cancel());
+      }
       if (useNavigationStore.getState().mode === NavigationMode.IDLE && pickup && destination) {
         // Defensive: normally already PREVIEW by the time a booking is
         // confirmed (RidePlannerSheet's own effect got there first) — this
@@ -304,11 +365,46 @@ export function CustomerHome() {
     }
 
     if (status === 'idle' || status === 'planning') {
-      if (useNavigationStore.getState().mode === NavigationMode.MATCHING) {
+      const mode = useNavigationStore.getState().mode;
+      if (mode === NavigationMode.MATCHING || isPrePickupMode(mode)) {
         safeTransition(() => navigation.cancel());
       }
     }
   }, [status, pickup, destination, navigation]);
+
+  // Tell the customer when 2Go ended the search or the booking. The
+  // driver-cancelled message is shown in MatchingOverlay itself.
+  useEffect(() => {
+    if (dispatchNotice === 'no_drivers') {
+      Alert.alert(
+        'No drivers available',
+        'No drivers are available near you right now. Please try again in a few minutes.'
+      );
+      clearDispatchNotice();
+    } else if (dispatchNotice === 'ride_cancelled') {
+      Alert.alert('Ride cancelled', 'This ride was cancelled by 2Go. You can request a new ride.');
+      clearDispatchNotice();
+    } else if (dispatchNotice === 'invalid_location') {
+      Alert.alert('Check your locations', 'Set a valid pickup point and destination, then request your ride again.');
+      clearDispatchNotice();
+    } else if (dispatchNotice === 'request_failed') {
+      Alert.alert("Couldn't request your ride", 'Your ride was not booked. Please check your connection and try again.');
+      clearDispatchNotice();
+    }
+  }, [dispatchNotice, clearDispatchNotice]);
+
+  // Booking recovery after a restart or crash (local first, shared with
+  // Discover, the landing screen): rideStore re-attaches realtime + polling
+  // and opens the trip screen itself when a driver is assigned; the effects
+  // above move the engine for the matching state.
+  const customerId = useBookingRecovery();
+
+  // Recovery of a booking this device recorded: while it is being checked
+  // (or waiting for the network) the booking form is replaced by a status
+  // card, so a booking that still exists never looks lost.
+  const bookingRecoveryState = useRideStore((s) => s.bookingRecoveryState);
+  const retryBookingRecovery = useRideStore((s) => s.retryBookingRecovery);
+  const deliveryRecoveryState = useDeliveryStore((s) => s.deliveryRecoveryState);
 
   // Calculate H3 Grid (Radius 2 as requested)
   const h3Grid = React.useMemo(() => {
@@ -376,7 +472,8 @@ export function CustomerHome() {
     completeRide();
   }, [completeRide]);
 
-  // Handle map dragging state with a small delay to avoid flickering
+  // Active-trip map dragging (see isActiveTripMapDragging), with a small
+  // delay to avoid flickering. Not wired up during booking at all.
   const dragTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Clean up timeout on unmount
@@ -393,7 +490,7 @@ export function CustomerHome() {
       clearTimeout(dragTimeoutRef.current);
       dragTimeoutRef.current = null;
     }
-    setIsMapDragging(true);
+    setIsActiveTripMapDragging(true);
   }, []);
 
   const handleMapDragEnd = useCallback(() => {
@@ -403,7 +500,7 @@ export function CustomerHome() {
     // Delay the appearance of the card to ensure map has settled
     // and user has finished their interaction
     dragTimeoutRef.current = setTimeout(() => {
-      setIsMapDragging(false);
+      setIsActiveTripMapDragging(false);
       dragTimeoutRef.current = null;
     }, 1200); // 1.2 second delay feels premium and avoids "re-pop up" issues
   }, []);
@@ -456,7 +553,22 @@ export function CustomerHome() {
   // migration covers (PREVIEW/MATCHING) — Map's own internal
   // fitToCoordinates/animateToRegion effects stay in charge everywhere else
   // (idle "center on me", active-trip driver-follow), unchanged from before.
-  const engineOwnsCamera = navigationMode === NavigationMode.PREVIEW || navigationMode === NavigationMode.MATCHING;
+  // Also true from the render where both booking endpoints are set but the
+  // planner's effect hasn't switched to PREVIEW yet, so Map's internal
+  // markers-only fitToCoordinates can't fire one competing fit first —
+  // CameraController's route fit owns that framing.
+  const bookingEndpointsSelected = (status === 'idle' || status === 'planning') && !!pickup && !!destination;
+  const engineOwnsCamera =
+    navigationMode === NavigationMode.PREVIEW || navigationMode === NavigationMode.MATCHING || bookingEndpointsSelected;
+
+  // The booking card is fixed (see bookingCardLayout.ts); the Back and
+  // Recenter buttons sit a fixed gap above it and never move with map
+  // gestures. Other states keep their previous fixed offsets.
+  const isActiveTrip = status === 'active';
+  const showsPlannerCard =
+    (status === 'idle' || status === 'planning') && bookingRecoveryState === 'idle' && deliveryRecoveryState === 'idle';
+  const bookingCardHeight = useBookingCardHeight();
+  const floatingButtonsBottom = showsPlannerCard ? bookingCardHeight + 16 : isActiveTrip ? 360 : 420;
 
   // Formatted arrival time shown on the destination map marker once a route
   // duration is known.
@@ -492,8 +604,9 @@ export function CustomerHome() {
           isLiveLocation={!isPickupManual && showUserMarker}
           vehicles={showNearbyVehicles ? nearbyVehicles : undefined}
           mapType={mapType}
-          onPanDrag={handleMapDragStart}
-          onRegionChangeComplete={handleMapDragEnd}
+          onMapReady={handleMapReady}
+          onPanDrag={isActiveTrip ? handleMapDragStart : undefined}
+          onRegionChangeComplete={isActiveTrip ? handleMapDragEnd : undefined}
         />
 
         {/* Checkpoint 1 — informational only. Dismissible; never blocks the
@@ -527,18 +640,22 @@ export function CustomerHome() {
             />
           ))}
 
-        {/* Back Button - floats above the bottom sheet, returns to Discover */}
-        <View
-          className="absolute left-4"
-          style={{
-            bottom: isMapDragging
-              ? (insets.bottom + 100)
-              : (status === 'active' ? 360 : 420),
-            zIndex: 15,
-          }}
-        >
-          <BackButton onPress={() => router.back()} />
-        </View>
+        {/* Back Button - floats above the bottom sheet, returns to Discover.
+            Suppressed only during the matching overlay's "searching" phase
+            (MatchingOverlay.tsx renders its own back button there, wired to
+            onCancel so it actually tears down the pending order instead of
+            just navigating away from it) -- every other state (idle,
+            planning, the matching overlay's "expanded" widen-search phase,
+            which has no back button of its own, and an active trip) still
+            shows this one, unchanged. See audit 52. */}
+        {!(status === 'matching' && matchingPhase === 'searching') && (
+          <View
+            className="absolute left-4"
+            style={{ bottom: floatingButtonsBottom, zIndex: 15 }}
+          >
+            <BackButton onPress={() => router.back()} />
+          </View>
+        )}
 
         {/* Floating Controls Container (Vertical Stack) */}
         <View
@@ -580,26 +697,12 @@ export function CustomerHome() {
               color="#26344F"
             />
           </Pressable>
-
-          {/* Re-center Button - Always stays above the RidePlannerSheet or ActiveTripCard */}
-          <View
-            style={{
-              marginTop: Platform.OS === 'ios' ? (isMapDragging ? 400 : 0) : (isMapDragging ? 450 : 20),
-              // We'll use absolute positioning for better control if needed, 
-              // but here we just stack them.
-            }}
-          >
-            {/* Let's put it at the bottom right instead for better ergonomics */}
-          </View>
         </View>
 
         {/* Re-center Button (Bottom Right Positioning for better Thumb Reach) */}
         <View
           className="absolute right-4"
-          style={{
-            bottom: isMapDragging ? (insets.bottom + 100) : (status === 'active' ? 360 : 420),
-            zIndex: 15
-          }}
+          style={{ bottom: floatingButtonsBottom, zIndex: 15 }}
         >
           <View
             className="bg-white p-0.5 rounded-full shadow-lg"
@@ -654,9 +757,23 @@ export function CustomerHome() {
         keyboardVerticalOffset={0}
         pointerEvents="box-none"
       >
-        {/* Ride planner (shown when idle or planning) */}
-        {(status === 'idle' || status === 'planning') && (
-          <RidePlannerSheet onRequestRide={handleRequestRide} isMapDragging={isMapDragging} />
+        {/* Ride planner (shown when idle or planning) — Taxi and Delivery
+            each get their own bottom sheet; see DeliveryPlannerSheet for the
+            "Send a package" screen. Neither touches the other's file. */}
+        {status === 'idle' && bookingRecoveryState !== 'idle' ? (
+          <BookingRecoveryCard state={bookingRecoveryState} service="taxi" onRetry={retryBookingRecovery} />
+        ) : status === 'idle' && deliveryRecoveryState !== 'idle' ? (
+          <BookingRecoveryCard
+            state={deliveryRecoveryState}
+            service="delivery"
+            onRetry={() => customerId && retryDeliveryRecovery(customerId)}
+          />
+        ) : (status === 'idle' || status === 'planning') && (
+          mode === 'delivery' ? (
+            <DeliveryPlannerSheet />
+          ) : (
+            <RidePlannerSheet onRequestRide={handleRequestRide} />
+          )
         )}
 
         {/* Matching overlay */}
@@ -670,7 +787,7 @@ export function CustomerHome() {
             trip={activeTrip}
             onEndTrip={handleEndTrip}
             onCancelTrip={handleCancelTrip}
-            isMapDragging={isMapDragging}
+            isMapDragging={isActiveTripMapDragging}
           />
         )}
 

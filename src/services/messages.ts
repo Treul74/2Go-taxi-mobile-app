@@ -5,10 +5,9 @@ import type { Message } from '@/types';
  * Order-thread chat against InsForge.
  *
  * One thread per order (messages.order_id). Read/send is polled by the chat
- * screen on a 5s interval rather than a realtime channel -- realtime channel
- * auth can't authorize under this SDK's server mode (see services/orders.ts
- * and services/driverOrders.ts for the same constraint on order updates and
- * pending-order discovery).
+ * screen on a 5s interval (see messagingStore's startPolling). A targeted
+ * realtime alternative is designed and prepared but not yet deployed -- see
+ * migrations/20261213180000_targeted-chat-message-realtime.sql.
  */
 
 export type SenderType = 'customer' | 'driver';
@@ -168,6 +167,34 @@ interface LastMessageRow {
   sender_type: SenderType;
   message_text: string;
   created_at: string;
+}
+
+interface MatchedOrderIdRow {
+  id: string;
+}
+
+/**
+ * Just the matched-order ids for this account (no join, no last-message
+ * lookback) -- the lightweight half of fetchOrderConversations below, used
+ * for an app-open/foreground-resume unread badge that must not pull
+ * participant details or message history just to produce a count.
+ */
+export async function fetchMatchedOrderIds(
+  role: 'passenger' | 'driver',
+  accountId: string
+): Promise<string[]> {
+  const query =
+    role === 'passenger'
+      ? insforge.database.from('orders').select('id').eq('customer_id', accountId).not('driver_id', 'is', null)
+      : insforge.database.from('orders').select('id').eq('driver_id', accountId);
+
+  const { data, error } = await query
+    .order('updated_at', { ascending: false })
+    .limit(30)
+    .returns<MatchedOrderIdRow[]>();
+
+  if (error || !data) return [];
+  return data.map((row) => row.id);
 }
 
 /**

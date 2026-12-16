@@ -55,6 +55,21 @@ export function useHeading(): number | null {
   return useNavigationStore((s) => s.heading);
 }
 
+/**
+ * The Driver's real GPS position on this device (never matched onto the
+ * route), falling back to `driverLocation` until the first full fix — the
+ * position to publish to the backend (telemetry, drivers table). For
+ * drawing, use `useDriverLocation`.
+ */
+export function useDriverGpsLocation(): LatLng | null {
+  return useNavigationStore((s) => s.driverRawLocation ?? s.driverLocation);
+}
+
+/** The Driver's filtered course (CourseFilter.ts) — see `NavigationState.course`. */
+export function useCourse(): number | null {
+  return useNavigationStore((s) => s.course);
+}
+
 export function useSpeed(): number | null {
   return useNavigationStore((s) => s.speed);
 }

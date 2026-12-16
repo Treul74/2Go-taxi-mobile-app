@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import React from 'react';
 import { Alert, Linking, Text, View } from 'react-native';
+import { VehicleFareRow } from './VehicleFareRow';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -184,22 +185,7 @@ export function ActiveTripCard({ trip, onEndTrip, onCancelTrip, isMapDragging = 
         </View>
 
         {/* Vehicle info */}
-        <View className="flex-row items-center mt-4 p-3 bg-gray-100 rounded-3xl">
-          <Ionicons name="car" size={24} color="#26344F" />
-          <View className="ml-3 flex-1">
-            <Text className="text-primary font-semibold">
-              {trip.vehicle.color} {trip.vehicle.model}
-            </Text>
-            <Text className="text-secondary text-sm">
-              {trip.vehicle.plate}
-            </Text>
-          </View>
-          <View className="bg-white px-3 py-1.5 rounded-full">
-            <Text className="text-primary font-bold">
-              K{trip.fare}
-            </Text>
-          </View>
-        </View>
+        <VehicleFareRow vehicle={trip.vehicle} fare={trip.fare} />
 
         {/* Trip progress */}
         <View className="mt-4">

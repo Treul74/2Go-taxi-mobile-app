@@ -52,6 +52,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     'expo-font',
     'expo-web-browser',
     'expo-image',
+    'expo-status-bar',
     // Android release signing (production keystore, never debug) + Gradle memory. See the plugin.
     './plugins/withAndroidBuildConfig',
     [

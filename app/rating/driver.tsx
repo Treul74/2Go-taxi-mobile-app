@@ -1,10 +1,11 @@
-import { Button, RatingStars } from '@/components/ui';
+import { Button, RatingCategoryRow, RatingStars } from '@/components/ui';
 import { useShallow } from 'zustand/react/shallow';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
 import { useDriverStore } from '@/state';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import React, { useEffect, useState } from 'react';
 import { BackHandler, Pressable, ScrollView, Text, View } from 'react-native';
 
@@ -71,7 +72,8 @@ export default function DriverRatingScreen() {
     : '?';
 
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerStyle={{ paddingBottom: 24 }}>
+    <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
+    <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: 24 }}>
       <View className="items-center pt-4 pb-2">
         <Text className="text-primary font-bold text-lg">Trip Complete</Text>
       </View>
@@ -128,36 +130,32 @@ export default function DriverRatingScreen() {
         <RatingStars size="lg" value={overallRating} onChange={setOverallRating} />
       </View>
 
-      <View className="mx-4 mt-3 gap-3">
-        <View className="px-4 py-4 flex-row items-center bg-white rounded-2xl">
-          <View className="w-10 h-10 rounded-full bg-orange-50 items-center justify-center">
-            <Ionicons name="time-outline" size={20} color="#FE5035" />
-          </View>
-          <View className="flex-1 ml-3">
-            <Text className="text-primary font-semibold text-sm">Punctuality</Text>
-          </View>
-          <RatingStars size="sm" value={punctuality} onChange={setPunctuality} />
-        </View>
-
-        <View className="px-4 py-4 flex-row items-center bg-white rounded-2xl">
-          <View className="w-10 h-10 rounded-full bg-orange-50 items-center justify-center">
-            <Ionicons name="chatbubble-outline" size={20} color="#FE5035" />
-          </View>
-          <View className="flex-1 ml-3">
-            <Text className="text-primary font-semibold text-sm">Communication</Text>
-          </View>
-          <RatingStars size="sm" value={communication} onChange={setCommunication} />
-        </View>
-
-        <View className="px-4 py-4 flex-row items-center bg-white rounded-2xl">
-          <View className="w-10 h-10 rounded-full bg-gray-100 items-center justify-center">
-            <Ionicons name="wallet-outline" size={20} color="#26344F" />
-          </View>
-          <View className="flex-1 ml-3">
-            <Text className="text-primary font-semibold text-sm">Payment</Text>
-          </View>
-          <RatingStars size="sm" value={payment} onChange={setPayment} />
-        </View>
+      <View className="mx-4 mt-3 bg-white rounded-2xl">
+        <RatingCategoryRow
+          icon="time-outline"
+          iconBgClassName="bg-orange-50"
+          iconColor="#FE5035"
+          label="Punctuality"
+          value={punctuality}
+          onChange={setPunctuality}
+        />
+        <RatingCategoryRow
+          icon="chatbubble-outline"
+          iconBgClassName="bg-orange-50"
+          iconColor="#FE5035"
+          label="Communication"
+          value={communication}
+          onChange={setCommunication}
+        />
+        <RatingCategoryRow
+          icon="wallet-outline"
+          iconBgClassName="bg-gray-100"
+          iconColor="#26344F"
+          label="Payment"
+          value={payment}
+          onChange={setPayment}
+          isLast
+        />
       </View>
 
       <View className="mx-4 mt-6 mb-4">
@@ -180,5 +178,6 @@ export default function DriverRatingScreen() {
         </Pressable>
       </View>
     </ScrollView>
+    </SafeAreaView>
   );
 }

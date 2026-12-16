@@ -35,6 +35,7 @@ interface DriverRow {
   vehicle_type: VehicleType;
   profile_photo_url: string | null;
   profile_photo_key: string | null;
+  delivery_enabled: boolean;
 }
 
 // insforge.auth.getCurrentUser() cannot be used here: in isServerMode
@@ -91,7 +92,7 @@ export async function lookupDriverAccount(): Promise<DriverAccount | null> {
   const data = interpretLookup(
     await insforge.database
       .from('drivers')
-    .select('id, auth_id, first_name, last_name, email, phone_number, account_status, vehicle_type, profile_photo_url, profile_photo_key')
+    .select('id, auth_id, first_name, last_name, email, phone_number, account_status, vehicle_type, profile_photo_url, profile_photo_key, delivery_enabled')
     .eq('auth_id', authId)
     .maybeSingle<DriverRow>()
   );
@@ -108,6 +109,7 @@ export async function lookupDriverAccount(): Promise<DriverAccount | null> {
     vehicleType: data.vehicle_type,
     profilePhotoUrl: data.profile_photo_url,
     profilePhotoKey: data.profile_photo_key,
+    deliveryEnabled: data.delivery_enabled,
   };
 }
 
@@ -146,6 +148,27 @@ export async function setDriverStatus(
   const { error } = await insforge.database
     .from('drivers')
     .update({ driver_status: status })
+    .eq('id', driverId);
+
+  return error ? error.message : null;
+}
+
+/**
+ * Persists the driver's Delivery opt-in. RLS (drivers_update_own) already
+ * restricts this to the caller's own row -- eq('id', driverId) here is the
+ * same belt-and-suspenders pattern setDriverStatus above uses, not the only
+ * guard. Disabling this never cancels or affects an order the driver
+ * already holds: dispatch_next() and accept_dispatch_offer_core() only
+ * consult delivery_enabled when choosing a driver for a *future* offer (see
+ * migrations/20261214170000_global-driver-commitment-one-active-order.sql).
+ */
+export async function setDriverDeliveryPreference(
+  driverId: string,
+  enabled: boolean
+): Promise<string | null> {
+  const { error } = await insforge.database
+    .from('drivers')
+    .update({ delivery_enabled: enabled })
     .eq('id', driverId);
 
   return error ? error.message : null;
@@ -251,6 +274,10 @@ export async function createDriverProfile(
       vehicleType: data.vehicle_type,
       profilePhotoUrl: data.profile_photo_url,
       profilePhotoKey: data.profile_photo_key,
+      // Not selected above: a new or re-applying profile always starts
+      // Delivery-disabled (the column's own DB default), so there's nothing
+      // to read back here.
+      deliveryEnabled: false,
     },
     errorMessage: null,
   };

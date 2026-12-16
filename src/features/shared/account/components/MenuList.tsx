@@ -22,18 +22,18 @@ interface MenuListProps {
  */
 export function MenuList({ title, items }: MenuListProps) {
   return (
-    <Card variant="default" padding="none" radius="xl">
+    <Card variant="outlined" padding="none" radius="xl">
       {title && (
         <Text className="text-secondary text-xs uppercase tracking-wide px-4 pt-4 pb-2">
           {title}
         </Text>
       )}
-      
+
       {items.map((item, index) => (
         <Pressable
           key={item.id}
           onPress={item.onPress}
-          className="flex-row items-center px-4 py-4 active:bg-gray-50"
+          className={`flex-row items-center px-4 py-4 active:bg-gray-50 ${index > 0 ? 'border-t border-gray-100' : ''}`}
         >
           <View className="w-10 h-10 rounded-full bg-gray-100 items-center justify-center">
             <Ionicons name={item.icon} size={20} color="#26344F" />

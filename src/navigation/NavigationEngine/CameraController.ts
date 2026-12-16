@@ -44,6 +44,14 @@
  */
 
 import { normalizeHeading } from '@/lib/mapAnimation';
+import {
+  isPreviewFitReady,
+  previewEdgePadding,
+  previewFitCorners,
+  previewFitPoints,
+  shouldRefitPreview,
+  type PreviewFitInput,
+} from './PreviewFit';
 import { DEFAULT_CHROME, fitCompleted, fitPoints, fitPreview, mergeChromeIntoPadding, type AutoFitChrome } from './AutoFitEngine';
 import {
   applyCameraDamping,
@@ -216,6 +224,16 @@ export interface CameraControllerMapHandle {
     options: { duration: number }
   ) => void;
   setPadding?: (padding: EdgePadding) => void;
+  /**
+   * Native fit (react-native-maps `fitToCoordinates`). When a handle
+   * provides it — only CustomerHome's booking map does — PREVIEW/MATCHING
+   * use the exact native route fit (see PreviewFit.ts) instead of the
+   * engine-computed pose. Other maps (Driver navigation) keep the existing
+   * pose pipeline unchanged.
+   */
+  fitToCoordinates?: (points: LatLng[], options: { edgePadding: EdgePadding; animated: boolean }) => void;
+  /** Whether the native map has fired `onMapReady`. Required alongside `fitToCoordinates`; a fit never runs before it. */
+  isReady?: () => boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +243,10 @@ export interface CameraControllerMapHandle {
 let mapHandle: CameraControllerMapHandle | null = null;
 let unsubscribeStore: (() => void) | null = null;
 let viewportSize = { ...FALLBACK_VIEWPORT };
+/** False until a real `onLayout` size arrives — the native preview fit never runs against FALLBACK_VIEWPORT. */
+let viewportMeasured = false;
+/** Inputs of the last native preview fit applied (see PreviewFit.shouldRefitPreview); null forces the next one. */
+let lastPreviewFit: PreviewFitInput | null = null;
 
 /** UI chrome AutoFitEngine reserves space for — see `setChrome`. Starts equivalent to the flat default every auto-fit used before chrome-awareness existed, so behaviour doesn't change until a real component reports actual sizes. */
 let chrome: AutoFitChrome = { ...DEFAULT_CHROME, extraPadding: DEFAULT_EDGE_PADDING };
@@ -252,6 +274,7 @@ export function attachMap(handle: CameraControllerMapHandle): () => void {
     unsubscribeStore = useNavigationStore.subscribe(handleStoreChange);
   }
   lastSnapshot = null; // force the upcoming call to treat this as a change
+  lastPreviewFit = null; // a (re)attached map has not been fitted yet
   handleStoreChange();
 
   // Returned detacher is bound to THIS handle: if another map has attached
@@ -273,6 +296,7 @@ export function detachMap(handle?: CameraControllerMapHandle): void {
   lastAppliedMode = null;
   lastAppliedCameraState = null;
   lastSnapshot = null;
+  lastPreviewFit = null;
   if (unsubscribeStore) {
     unsubscribeStore();
     unsubscribeStore = null;
@@ -287,6 +311,8 @@ export function detachMap(handle?: CameraControllerMapHandle): void {
 export function setViewportSize(size: { width: number; height: number }): void {
   if (size.width > 0 && size.height > 0) {
     viewportSize = size;
+    viewportMeasured = true;
+    refitPreviewIfDue();
   }
 }
 
@@ -300,6 +326,27 @@ export function setViewportSize(size: { width: number; height: number }): void {
  */
 export function setChrome(partial: Partial<AutoFitChrome>): void {
   chrome = { ...chrome, ...partial };
+  refitPreviewIfDue();
+}
+
+/**
+ * Asks for the Customer booking route fit now — on `onMapReady`, or as an
+ * explicit "show the whole route" action (`force: true` refits even when
+ * nothing changed since the last fit, e.g. after the user panned away).
+ * Only acts on a map that supports the native preview fit, in
+ * PREVIEW/MATCHING; a no-op everywhere else.
+ */
+export function requestPreviewFit(options: { force?: boolean } = {}): void {
+  if (options.force) lastPreviewFit = null;
+  refitPreviewIfDue();
+}
+
+/** Re-evaluates the native preview fit after a viewport/chrome/readiness change. Never touches the Driver pose pipeline. */
+function refitPreviewIfDue(): void {
+  if (!mapHandle) return;
+  const state = useNavigationStore.getState();
+  if (!usesNativePreviewFit(state)) return;
+  applyNativePreviewFit(state);
 }
 
 /** The camera pose this controller last actually applied, or null before the first one. For diagnostics/debug overlays only — nothing in the engine reads this to make decisions. */
@@ -423,7 +470,10 @@ interface RelevantSnapshot {
   pickup: LatLng | null;
   destination: LatLng | null;
   heading: number | null;
+  course: number | null;
   speed: number | null;
+  /** Route identity — a route that arrives (or is replaced) after the mode change must still reach the fit. Follow poses don't read the route, so for them a route-only change computes the same target and the gating applies nothing. */
+  routeId: string | null;
 }
 
 function toSnapshot(state: NavigationState): RelevantSnapshot {
@@ -434,7 +484,9 @@ function toSnapshot(state: NavigationState): RelevantSnapshot {
     pickup: state.pickup,
     destination: state.destination,
     heading: state.heading,
+    course: state.course,
     speed: state.speed,
+    routeId: state.route?.id ?? null,
   };
 }
 
@@ -453,7 +505,9 @@ function snapshotsEqual(a: RelevantSnapshot | null, b: RelevantSnapshot | null):
     latLngEqual(a.pickup, b.pickup) &&
     latLngEqual(a.destination, b.destination) &&
     a.heading === b.heading &&
-    a.speed === b.speed
+    a.course === b.course &&
+    a.speed === b.speed &&
+    a.routeId === b.routeId
   );
 }
 
@@ -519,15 +573,27 @@ function handleStoreChange(): void {
  * Instead predict future movement... This removes shaking"); arrival modes
  * focus a fixed point instead (the pickup/destination pin, not the vehicle).
  */
+/**
+ * The direction the follow camera steers by. On the Driver's own device that
+ * is the filtered `course` (CourseFilter.ts) — the same value the navigation
+ * arrow is aligned to. A Customer device keeps the realtime `heading` it
+ * receives for the driver (unchanged behaviour). Null means "no trusted
+ * direction yet" — never silently north.
+ */
+function followDirection(state: NavigationState): number | null {
+  return state.actor === 'driver' ? state.course : state.heading;
+}
+
 function resolveFollowCenter(mode: NavigationMode, state: NavigationState): LatLng | null {
   switch (mode) {
     case NavigationMode.DRIVER_TO_PICKUP:
     case NavigationMode.TRIP_IN_PROGRESS: {
       if (!state.driverLocation) return null;
-      const speed = state.speed ?? 0;
-      const heading = state.heading ?? 0;
-      const lookAhead = calculateLookAheadDistance(speed);
-      return calculateLookAheadPoint(state.driverLocation, heading, lookAhead).point;
+      const direction = followDirection(state);
+      // No trusted direction: frame the driver without projecting ahead.
+      if (direction === null) return state.driverLocation;
+      const lookAhead = calculateLookAheadDistance(state.speed ?? 0);
+      return calculateLookAheadPoint(state.driverLocation, direction, lookAhead).point;
     }
     case NavigationMode.ARRIVED_PICKUP:
       return state.pickup;
@@ -544,7 +610,13 @@ function followOrArrivalPose(mode: NavigationMode, state: NavigationState): Came
   if (!center) return null;
 
   const speed = state.speed ?? 0;
-  const bearing = profile.bearingSource === 'heading' ? normalizeHeading(state.heading ?? 0) : 0;
+  // Without a trusted direction, keep whatever bearing the camera already has
+  // instead of snapping north.
+  const direction = followDirection(state);
+  const bearing =
+    profile.bearingSource === 'heading'
+      ? normalizeHeading(direction ?? lastAppliedPose?.bearing ?? 0)
+      : 0;
   const pitch = dynamicPitchForMode(profile, speed);
   const zoom = profile.zoom === 'dynamic' ? dynamicZoomForSpeed(speed) : profile.zoom;
 
@@ -681,8 +753,69 @@ function applyPose(rawPose: CameraAnimationState, durationMs: number, mode: Navi
   lastAppliedCameraState = cameraState;
 }
 
+/** PREVIEW/MATCHING on a map that offers the native fit (CustomerHome's booking map only). */
+function usesNativePreviewFit(state: NavigationState): boolean {
+  return (
+    !!mapHandle?.fitToCoordinates &&
+    (state.mode === NavigationMode.PREVIEW || state.mode === NavigationMode.MATCHING)
+  );
+}
+
+/**
+ * The Customer booking route fit: pickup + drop-off + every route vertex,
+ * fitted natively into the map area above the measured booking card (see
+ * PreviewFit.ts). Applied in full (never damped), and only when its inputs
+ * genuinely changed, so the user's own panning/zooming is kept until the
+ * route, an endpoint, the viewport or the card size changes, or a refit is
+ * requested.
+ */
+function applyNativePreviewFit(state: NavigationState): void {
+  const handle = mapHandle;
+  if (!handle?.fitToCoordinates) return;
+
+  const ready = isPreviewFitReady({
+    viewportMeasured,
+    mapReady: handle.isReady?.() ?? false,
+    needsBookingCard: state.mode === NavigationMode.PREVIEW,
+    bottomSheetHeight: chrome.bottomSheetHeight,
+  });
+  if (!ready) return;
+
+  const padding = previewEdgePadding(chrome.safeArea, chrome.bottomSheetHeight, viewportSize);
+  const input: PreviewFitInput = {
+    mode: state.mode,
+    routeId: state.route?.id ?? null,
+    pickup: state.pickup,
+    destination: state.destination,
+    viewport: { ...viewportSize },
+    padding,
+  };
+  if (!shouldRefitPreview(lastPreviewFit, input)) return;
+
+  const corners = previewFitCorners(previewFitPoints(state.pickup, state.destination, state.route?.path));
+  if (!corners) return;
+
+  handle.fitToCoordinates(corners, { edgePadding: padding, animated: true });
+  lastPreviewFit = input;
+  // The provider picks the exact centre/zoom. Record the engine's estimate
+  // of the same framing so the bookkeeping (next mode's eased transition,
+  // the store's bearing/zoom/pitch) stays as it was with the pose pipeline.
+  const estimate = fitPreview(state.pickup, state.destination, state.route, viewportSize, chrome);
+  if (estimate) {
+    lastAppliedPose = { ...estimate, pitch: MIN_PITCH };
+    useNavigationStore.setState({ bearing: estimate.bearing, zoom: estimate.zoom, pitch: MIN_PITCH });
+  }
+  lastAppliedMode = state.mode;
+  lastAppliedCameraState = state.cameraState;
+}
+
 function recompute(state: NavigationState): void {
   if (!mapHandle) return;
+
+  if (usesNativePreviewFit(state)) {
+    applyNativePreviewFit(state);
+    return;
+  }
 
   const target = computeTargetPose(state);
   if (!target) return;

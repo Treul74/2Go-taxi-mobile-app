@@ -1,14 +1,15 @@
 import { SkeletonBox } from '@/components/ui';
 import { LocationSearchModal, MapPickerModal } from '@/features/customer/booking';
+import { useBookingRecovery } from '@/features/customer/useBookingRecovery';
 import { useCurrentLocation } from '@/hooks/useCurrentLocation';
 import { formatDisplayAddress, formatShortAddress } from '@/lib';
 import { useRideStore } from '@/state';
 import type { Location } from '@/types';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, ImageBackground, Pressable, ScrollView, Text, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, ImageBackground, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 const deliveryImage = require('@/assets/images/asset 2go delivery.webp');
@@ -21,6 +22,24 @@ const RESTAURANTS = [
   { id: 'r3', name: 'Nyama Grill House', tags: 'Grill • Local', rating: 4.7, eta: '20-30 min', icon: 'flame' as const, bg: '#FEF3C7', iconColor: '#D97706' },
 ];
 
+// Hero cards keep the width:height proportions the design was built for
+// (~161px wide / 260px tall on a standard phone) instead of a fixed 260px
+// height, which let the cards balloon into oversized, heavily-cropped
+// rectangles on tablets -- see
+// audit_reports/46_tablet-home-screen-rendering-audit_12-12.md. Card width
+// is capped at HERO_CARD_MAX_WIDTH, comfortably above any real phone's card
+// width, so tablets get a centered, phone-proportioned card instead of an
+// ever-growing one.
+const HERO_CARD_ASPECT_RATIO = 161 / 260; // width:height
+const HERO_CARD_MAX_WIDTH = 220;
+const HERO_CARD_MARGIN = 20; // mx-5
+const HERO_CARD_GAP = 12; // gap-3
+
+// Promo banner uses the source image's own aspect ratio so `cover` scales
+// it uniformly instead of cropping it down based on how the text happens to
+// wrap at a given width (the previous bug -- same audit report).
+const PROMO_IMAGE_ASPECT_RATIO = 1200 / 896;
+
 /**
  * Discover / landing screen shown right after login, before the map-based
  * home screen. Picking a destination in "Where to?" is what carries the
@@ -28,6 +47,7 @@ const RESTAURANTS = [
  */
 export function DiscoverScreen() {
   const { location: currentLocation, loading: locationLoading } = useCurrentLocation();
+  const { width: windowWidth } = useWindowDimensions();
   const [showSearch, setShowSearch] = useState(false);
   const [showMapPicker, setShowMapPicker] = useState(false);
 
@@ -40,6 +60,28 @@ export function DiscoverScreen() {
   useEffect(() => {
     fetchRideHistory();
   }, []);
+
+  // Discover is the landing screen: booking recovery starts here too, so a
+  // booking left open by a restart is brought back without opening Home
+  // first (a plain local read when nothing is recorded).
+  useBookingRecovery({ fromLanding: true });
+
+  // Discover is Taxi's home/hub screen. Regaining focus here means the
+  // passenger has left Delivery -- whether via the in-sheet Taxi tab,
+  // finishing recipient details, the Android back button, an iOS back
+  // gesture, or any other navigation back out of (tabs) -- so this is the
+  // single place that guarantees a stale 'delivery' mode can never survive
+  // to affect the next normal Taxi action. Deliberately placed on Discover's
+  // own focus, never on a Delivery screen's mount/focus, which would reset
+  // mode the moment Delivery opens instead of when it's actually left (audit
+  // 50 §5A, audit 51).
+  useFocusEffect(
+    useCallback(() => {
+      if (useRideStore.getState().mode !== 'taxi') {
+        setMode('taxi');
+      }
+    }, [setMode])
+  );
 
   // Top 3 dropoff addresses by visit count, most-visited first.
   const topDestinations = useMemo(() => {
@@ -69,7 +111,18 @@ export function DiscoverScreen() {
       ? 'Locating…'
       : 'Set your location';
 
+  const heroRowAvailableWidth = windowWidth - HERO_CARD_MARGIN * 2 - HERO_CARD_GAP;
+  const heroCardWidth = Math.min(heroRowAvailableWidth / 2, HERO_CARD_MAX_WIDTH);
+  const heroCardHeight = heroCardWidth / HERO_CARD_ASPECT_RATIO;
+  const heroRowIsCapped = heroRowAvailableWidth / 2 > HERO_CARD_MAX_WIDTH;
+
   const goToHomeWithDestination = (destination: Location) => {
+    // Every normal Taxi entry point (search, map picker, Recent Places)
+    // flows through here -- explicitly re-asserting 'taxi' so an ordinary
+    // destination pick can never land on the Delivery sheet, even if mode
+    // was left on 'delivery' from an earlier, incomplete Delivery visit
+    // this session (audit 50 §5A).
+    setMode('taxi');
     setDestination(destination);
     router.push('/(customer)/(tabs)');
   };
@@ -84,7 +137,7 @@ export function DiscoverScreen() {
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-background" edges={['top']}>
+    <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }}>
         {/* Header */}
         <View className="flex-row items-center justify-between px-5 pt-2">
@@ -100,8 +153,15 @@ export function DiscoverScreen() {
         </View>
 
         {/* Delivery / Food */}
-        <View className="flex-row gap-3 mx-5 mt-4" style={{ height: 260 }}>
-          <Pressable onPress={handleDelivery} className="flex-1 rounded-4xl overflow-hidden">
+        <View
+          className="flex-row gap-3 mx-5 mt-4"
+          style={heroRowIsCapped ? { justifyContent: 'center' } : undefined}
+        >
+          <Pressable
+            onPress={handleDelivery}
+            className="rounded-4xl overflow-hidden"
+            style={{ width: heroCardWidth, height: heroCardHeight }}
+          >
             <ImageBackground source={deliveryImage} style={{ flex: 1 }} imageStyle={{ borderRadius: 32 }}>
               <LinearGradient
                 colors={['transparent', 'rgba(0,0,0,0.55)']}
@@ -113,7 +173,11 @@ export function DiscoverScreen() {
             </ImageBackground>
           </Pressable>
 
-          <Pressable onPress={() => handleComingSoon('Food ordering')} className="flex-1 rounded-4xl overflow-hidden">
+          <Pressable
+            onPress={() => handleComingSoon('Food ordering')}
+            className="rounded-4xl overflow-hidden"
+            style={{ width: heroCardWidth, height: heroCardHeight }}
+          >
             <ImageBackground source={foodImage} style={{ flex: 1 }} imageStyle={{ borderRadius: 32 }}>
               <LinearGradient
                 colors={['transparent', 'rgba(0,0,0,0.55)']}
@@ -190,8 +254,15 @@ export function DiscoverScreen() {
 
         {/* Promo banner */}
         <Pressable onPress={() => handleComingSoon('Promotions')} className="mx-5 mt-4 rounded-4xl overflow-hidden">
-          <ImageBackground source={promoImage} style={{ width: '100%' }} imageStyle={{ borderRadius: 32 }}>
-            <LinearGradient colors={['rgba(0,0,0,0.15)', 'rgba(0,0,0,0.8)']} style={{ padding: 20 }}>
+          <ImageBackground
+            source={promoImage}
+            style={{ width: '100%', aspectRatio: PROMO_IMAGE_ASPECT_RATIO }}
+            imageStyle={{ borderRadius: 32 }}
+          >
+            <LinearGradient
+              colors={['rgba(0,0,0,0.15)', 'rgba(0,0,0,0.8)']}
+              style={{ flex: 1, justifyContent: 'flex-end', padding: 20 }}
+            >
               <Text className="text-white font-bold text-xl">50% Off First Meal</Text>
               <Text className="text-white/80 text-xs font-semibold mt-1" style={{ letterSpacing: 0.5 }}>
                 ORDER FROM TOP RESTAURANTS NOW

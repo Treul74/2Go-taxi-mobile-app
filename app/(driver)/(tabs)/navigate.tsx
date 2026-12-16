@@ -85,8 +85,14 @@ export default function DriverNavigateScreen() {
     // the app, so every camera move below goes through CameraController's
     // mode-independent primitives (recenterOnLocation/applyManualPose/
     // fitPointsNow) instead of a mode-driven one.
+    // This tab stays mounted after it loses focus, and applyManualPose()
+    // drives whichever map is attached — so its GPS-follow writes are only
+    // allowed while it is focused, never onto an active trip's camera.
+    const isFocusedRef = useRef(false);
+
     useFocusEffect(
         useCallback(() => {
+            isFocusedRef.current = true;
             const detach = attachMap({
                 // `Map`'s exposed `animateCamera` takes a bare `duration?: number`,
                 // not CameraController's `{ duration }` options object — same
@@ -95,7 +101,10 @@ export default function DriverNavigateScreen() {
                     mapRef.current?.animateCamera?.(camera, options.duration);
                 },
             });
-            return detach;
+            return () => {
+                isFocusedRef.current = false;
+                detach();
+            };
         }, [])
     );
 
@@ -151,7 +160,7 @@ export default function DriverNavigateScreen() {
             // through CameraController.applyManualPose (not a raw mapRef
             // call) so this is still the engine's one animateCamera call
             // site — see the useFocusEffect attachMap wiring above.
-            if (isNavigatingRef.current && isAutoFollowRef.current) {
+            if (isFocusedRef.current && isNavigatingRef.current && isAutoFollowRef.current) {
                 // GPS heading is unreliable (0 or null) while stationary or at
                 // low speed — fall back to the bearing toward the upcoming
                 // maneuver instead of defaulting to 0 (which would snap the

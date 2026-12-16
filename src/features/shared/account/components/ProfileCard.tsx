@@ -22,7 +22,7 @@ export function ProfileCard({ profile, onEditPress, loading = false }: ProfileCa
   }, [profile.avatar]);
 
   return (
-    <Card variant="elevated" padding="lg" radius="2xl" onPress={onEditPress}>
+    <Card variant="outlined" padding="lg" radius="2xl" onPress={onEditPress}>
       <View className="flex-row items-center">
         {/* Avatar */}
         <View className="relative">

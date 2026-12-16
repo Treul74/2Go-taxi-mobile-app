@@ -12,6 +12,8 @@ import {
 } from '@/components/navigation';
 import { Button } from '@/components/ui';
 import { DriverActiveTripCard } from './DriverActiveTripCard';
+import { DriverCancelTripModal } from './DriverCancelTripModal';
+import type { DriverCancellationReason } from '../services/driverOrders';
 import { PickupNavigationCard } from './PickupNavigationCard';
 import { WaitingForCustomerCard } from './WaitingForCustomerCard';
 import { NavigationSpeedWidget } from '../components';
@@ -27,6 +29,7 @@ import {
     useNavigationEnabled,
     useOverviewRoute,
     useGPSState,
+    useDriverGpsLocation,
 } from '@/navigation/NavigationEngine/NavigationHooks';
 import { fetchRoute } from '@/navigation/NavigationEngine/RouteEngine';
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
@@ -52,8 +55,9 @@ export default function DriverNavigationScreen() {
         startTripRetry,
         waitingStartTime,
         updateLocation,
+        cancelCurrentTrip,
     } = useDriverStore(
-    useShallow((s) => ({ currentTrip: s.currentTrip, tripStatus: s.tripStatus, confirmArrival: s.confirmArrival, beginTrip: s.beginTrip, startTripRetry: s.startTripRetry, waitingStartTime: s.waitingStartTime, updateLocation: s.updateLocation })),
+    useShallow((s) => ({ currentTrip: s.currentTrip, tripStatus: s.tripStatus, confirmArrival: s.confirmArrival, beginTrip: s.beginTrip, startTripRetry: s.startTripRetry, waitingStartTime: s.waitingStartTime, updateLocation: s.updateLocation, cancelCurrentTrip: s.cancelCurrentTrip })),
   );
     const navigation = useNavigation();
 
@@ -62,6 +66,9 @@ export default function DriverNavigationScreen() {
     // anything NavigationProvider/calculateRoute already publish to the
     // store; see NavigationEngine/Architecture.md's Rollout plan step 6).
     const driverLocation = useDriverLocation();
+    // The real GPS position (never matched onto the route) — what gets
+    // published to the backend; driverLocation is the on-map position.
+    const driverGpsLocation = useDriverGpsLocation();
     const heading = useHeading();
     const route = useActiveRoute();
     const overviewRoute = useOverviewRoute();
@@ -81,8 +88,11 @@ export default function DriverNavigationScreen() {
     const [showGpsTimeout, setShowGpsTimeout] = useState(false);
     const [gpsServicesDisabled, setGpsServicesDisabled] = useState(false);
     const [elapsedPickupTime, setElapsedPickupTime] = useState(0);
+    const [showCancelModal, setShowCancelModal] = useState(false);
+    const [isCancellingTrip, setIsCancellingTrip] = useState(false);
+    const [cancelError, setCancelError] = useState<string | null>(null);
 
-    useDriverTelemetryPing(currentTrip?.id, driverLocation, heading ?? 0);
+    useDriverTelemetryPing(currentTrip?.id, driverGpsLocation, heading ?? 0);
 
     // GPS acquisition lifecycle only — goes entirely through GPSManager, the
     // only file allowed to create a location subscription
@@ -134,10 +144,10 @@ export default function DriverNavigationScreen() {
     // own (Architecture.md's "Relationship to existing stores"), so this is
     // the one place that still does, same as the old onFix listener did.
     useEffect(() => {
-        if (driverLocation) {
-            updateLocation(driverLocation.latitude, driverLocation.longitude);
+        if (driverGpsLocation) {
+            updateLocation(driverGpsLocation.latitude, driverGpsLocation.longitude);
         }
-    }, [driverLocation, updateLocation]);
+    }, [driverGpsLocation, updateLocation]);
 
     // Phase 6A (Camera Runtime Activation): this screen is the first
     // NavigationMap host. Instead of calling navigation.followDriver() immediately,
@@ -158,6 +168,21 @@ export default function DriverNavigationScreen() {
             router.replace('/(driver)/(tabs)');
         }
     }, [currentTrip]);
+
+    // The backend moved the trip on while this screen was open (driverStore's
+    // assigned-order watcher caught up after a lost response or reconnect):
+    // follow it, so the driver never sits on a step whose actions no longer
+    // apply. in_progress has no card here -- it belongs to the trip screen.
+    useEffect(() => {
+        if (tripStatus === 'arrived') {
+            safeTransition(() => navigation.arrivedAtPickup());
+        } else if (tripStatus === 'in_progress' && !isStartingTrip) {
+            // (handleStartRide navigates on its own when the driver started it here.)
+            safeTransition(() => navigation.arrivedAtPickup());
+            safeTransition(() => navigation.startTrip());
+            router.replace('/(driver)/trip');
+        }
+    }, [tripStatus]);
 
     const calculateRoute = async () => {
         if (!driverLocation || !currentTrip) {
@@ -257,6 +282,32 @@ export default function DriverNavigationScreen() {
             setStartTripAttempt((n) => n + 1);
             Alert.alert('Error', 'Could not start the trip. Please try again.');
         }
+    };
+
+    const handleOpenCancel = () => {
+        setCancelError(null);
+        setShowCancelModal(true);
+    };
+
+    // Sends the cancellation once (the store also ignores repeats while one is
+    // in flight). On success the trip is cleared, which takes the driver back
+    // to the dashboard (redirect effect above) where new offers appear; on a
+    // failure the modal stays open with the reason picked so they can retry.
+    const handleConfirmCancel = async (reason: DriverCancellationReason) => {
+        if (isCancellingTrip) return;
+        setIsCancellingTrip(true);
+        setCancelError(null);
+        const { removed, message } = await cancelCurrentTrip(reason);
+        setIsCancellingTrip(false);
+
+        if (!removed) {
+            setCancelError(message);
+            return;
+        }
+
+        setShowCancelModal(false);
+        safeTransition(() => navigation.cancel());
+        Alert.alert('Ride cancelled', message);
     };
 
     const handleCallCustomer = () => {
@@ -461,6 +512,7 @@ export default function DriverNavigationScreen() {
                                 routeError={routeError}
                                 isCalculating={isCalculating}
                                 onStartPickup={handleStartPickup}
+                                onCancelTrip={handleOpenCancel}
                                 onCallCustomer={handleCallCustomer}
                             />
                         )}
@@ -479,6 +531,10 @@ export default function DriverNavigationScreen() {
                                 startTripAttempt={startTripAttempt}
                                 startTripRetry={startTripRetry}
                                 onStartTrip={handleStartRide}
+                                onCancelTrip={handleOpenCancel}
+                                {...(currentTrip.orderType === 'delivery'
+                                    ? { title: 'Waiting to Collect Package', sliderLabel: 'Slide to Confirm Pickup' }
+                                    : null)}
                             />
                         )}
 
@@ -503,10 +559,20 @@ export default function DriverNavigationScreen() {
                     onSliderComplete={handleArrived}
                     onCallCustomer={handleCallCustomer}
                     onChatCustomer={() => router.push(`/chat/${currentTrip.id}`)}
+                    onCancelTrip={handleOpenCancel}
                     isLoadingAction={isConfirmingArrival}
                     onLayout={handleBottomCardLayout}
                 />
             )}
+
+            <DriverCancelTripModal
+                visible={showCancelModal}
+                customerName={currentTrip.customerName}
+                isSubmitting={isCancellingTrip}
+                errorMessage={cancelError}
+                onConfirm={handleConfirmCancel}
+                onClose={() => setShowCancelModal(false)}
+            />
         </View >
     );
 }

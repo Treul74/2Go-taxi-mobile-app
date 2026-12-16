@@ -1,10 +1,10 @@
-import { Button, RatingStars } from '@/components/ui';
+import { Button, RatingCategoryRow, RatingStars } from '@/components/ui';
 import { calculateDistanceKm } from '@/lib/distance';
 import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation';
 import { safeTransition } from '@/navigation/NavigationEngine/safeTransition';
 import { useRideStore } from '@/state';
-import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import React, { useState } from 'react';
 import { Image, ScrollView, Text, View } from 'react-native';
 
@@ -68,7 +68,8 @@ export default function RatingScreen() {
       : null;
 
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerStyle={{ paddingBottom: 24 }}>
+    <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
+    <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: 24 }}>
       <View className="items-center pt-4 pb-2">
         <Text className="text-primary font-bold text-lg">Trip Complete</Text>
       </View>
@@ -129,36 +130,32 @@ export default function RatingScreen() {
         <RatingStars size="lg" value={rating} onChange={setRating} />
       </View>
 
-      <View className="mx-4 mt-3 gap-3">
-        <View className="px-4 py-4 flex-row items-center bg-white rounded-2xl">
-          <View className="w-10 h-10 rounded-full bg-orange-50 items-center justify-center">
-            <Ionicons name="time-outline" size={20} color="#FE5035" />
-          </View>
-          <View className="flex-1 ml-3">
-            <Text className="text-primary font-semibold text-sm">Driving Skill</Text>
-          </View>
-          <RatingStars size="sm" value={drivingSkill} onChange={setDrivingSkill} />
-        </View>
-
-        <View className="px-4 py-4 flex-row items-center bg-white rounded-2xl">
-          <View className="w-10 h-10 rounded-full bg-orange-50 items-center justify-center">
-            <Ionicons name="sparkles-outline" size={20} color="#FE5035" />
-          </View>
-          <View className="flex-1 ml-3">
-            <Text className="text-primary font-semibold text-sm">Cleanliness</Text>
-          </View>
-          <RatingStars size="sm" value={cleanliness} onChange={setCleanliness} />
-        </View>
-
-        <View className="px-4 py-4 flex-row items-center bg-white rounded-2xl">
-          <View className="w-10 h-10 rounded-full bg-gray-100 items-center justify-center">
-            <Ionicons name="chatbubble-outline" size={20} color="#26344F" />
-          </View>
-          <View className="flex-1 ml-3">
-            <Text className="text-primary font-semibold text-sm">Communication</Text>
-          </View>
-          <RatingStars size="sm" value={communication} onChange={setCommunication} />
-        </View>
+      <View className="mx-4 mt-3 bg-white rounded-2xl">
+        <RatingCategoryRow
+          icon="time-outline"
+          iconBgClassName="bg-orange-50"
+          iconColor="#FE5035"
+          label="Driving Skill"
+          value={drivingSkill}
+          onChange={setDrivingSkill}
+        />
+        <RatingCategoryRow
+          icon="sparkles-outline"
+          iconBgClassName="bg-orange-50"
+          iconColor="#FE5035"
+          label="Cleanliness"
+          value={cleanliness}
+          onChange={setCleanliness}
+        />
+        <RatingCategoryRow
+          icon="chatbubble-outline"
+          iconBgClassName="bg-gray-100"
+          iconColor="#26344F"
+          label="Communication"
+          value={communication}
+          onChange={setCommunication}
+          isLast
+        />
       </View>
 
       <View className="mx-4 mt-6 mb-4">
@@ -182,5 +179,6 @@ export default function RatingScreen() {
         </Text>
       </View>
     </ScrollView>
+    </SafeAreaView>
   );
 }

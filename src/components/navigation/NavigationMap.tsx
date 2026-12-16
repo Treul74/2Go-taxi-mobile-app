@@ -11,6 +11,7 @@ import { useNavigation } from '@/navigation/NavigationEngine/hooks/useNavigation
 import {
   useActiveRoute,
   useCameraState,
+  useCourse,
   useDriverLocation,
   useHeading,
   useBearing,
@@ -87,6 +88,7 @@ export function NavigationMap({ mapType, children }: NavigationMapProps) {
   const { pickup, destination } = usePickupDestination();
   const driverLocation = useDriverLocation();
   const heading = useHeading();
+  const course = useCourse();
   const route = useActiveRoute();
   const overviewRoute = useOverviewRoute();
   const navigation = useNavigation();
@@ -174,8 +176,18 @@ export function NavigationMap({ mapType, children }: NavigationMapProps) {
     };
   }, []);
 
+  // The turn-by-turn arrow is the Driver's own navigation indicator only — a
+  // Customer tracking the same trip keeps the vehicle marker.
   const navigationArrowMode =
-    mode === NavigationMode.DRIVER_TO_PICKUP || mode === NavigationMode.TRIP_IN_PROGRESS;
+    role === 'driver' &&
+    (mode === NavigationMode.DRIVER_TO_PICKUP || mode === NavigationMode.TRIP_IN_PROGRESS);
+  // While following, CameraController rotates the map course-up (camera
+  // bearing = heading), so the arrow stays pointing to the top of the screen
+  // instead of being rotated by a second, separately-computed heading.
+  const navigationArrowUpright = navigationArrowMode && cameraState === 'FOLLOW_DRIVER';
+  // Outside follow, the Driver's arrow points along the same filtered course
+  // the follow camera uses (falling back to the raw heading until one exists).
+  const markerHeading = role === 'driver' ? (course ?? heading ?? 0) : (heading ?? 0);
 
   const routeSteps = useMemo<MapProps['routeSteps']>(() => {
     if (!route) return undefined;
@@ -196,13 +208,14 @@ export function NavigationMap({ mapType, children }: NavigationMapProps) {
         pickup={pickup ? toMapLocation(pickup) : undefined}
         destination={destination ? toMapLocation(destination) : undefined}
         driverLocation={driverLocation ?? undefined}
-        driverHeading={heading ?? 0}
+        driverHeading={markerHeading}
         cameraBearing={cameraBearing ?? 0}
         showRoute={!!route}
         routeCoordinates={route?.path ?? []}
         overviewRouteCoordinates={overviewRoute?.path ?? []}
         routeSteps={routeSteps}
         navigationArrowMode={navigationArrowMode}
+        navigationArrowUpright={navigationArrowUpright}
         isDriverOwnMap={role === 'driver'}
         mapType={mapType}
         autoFollowDriver={false}

@@ -5,8 +5,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { BackButton } from '@/components/ui';
 import { ProfileCard, RoleSwitcher, SavedAddressesList, MenuList } from './components';
-import { useAuthStore, useUserStore, useDriverStore, useRideStore, useDriverWalletStore } from '@/state';
-import { insforge } from '@/lib/insforge';
+import { useAuthStore, useUserStore, useDriverStore, useRideStore, useDriverWalletStore, useDeliveryStore } from '@/state';
+import { LEGAL_URLS } from '@/constants/support';
+import { getAppVersion, openWebPage } from '@/features/shared/help';
+import { signOutAndResetApp } from './signOut';
+import { ServicePreferences } from '@/features/driver/components';
+import { setDriverDeliveryPreference } from '@/services/accounts';
 
 interface AccountScreenProps {
   /** Shows a back arrow in the header when this screen was pushed on top of
@@ -28,11 +32,28 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
     driverAccount,
     loadAccounts,
     accountsLoading,
+    setDriverAccount,
   } = useUserStore(
-    useShallow((s) => ({ profile: s.profile, role: s.role, setRole: s.setRole, savedAddresses: s.savedAddresses, removeSavedAddress: s.removeSavedAddress, driverAccount: s.driverAccount, loadAccounts: s.loadAccounts, accountsLoading: s.accountsLoading })),
+    useShallow((s) => ({ profile: s.profile, role: s.role, setRole: s.setRole, savedAddresses: s.savedAddresses, removeSavedAddress: s.removeSavedAddress, driverAccount: s.driverAccount, loadAccounts: s.loadAccounts, accountsLoading: s.accountsLoading, setDriverAccount: s.setDriverAccount })),
   );
-  const setAuthed = useAuthStore((state) => state.setAuthed);
   const resetOnboarding = useAuthStore((state) => state.resetOnboarding);
+  const [isUpdatingDeliveryPref, setIsUpdatingDeliveryPref] = React.useState(false);
+
+  // Flips drivers.delivery_enabled. Only affects which future offers
+  // dispatch_next() sends this driver -- never touches an order already in
+  // progress (see migrations/20261214170000_global-driver-commitment-one-active-order.sql).
+  const handleToggleDelivery = async (next: boolean) => {
+    if (!driverAccount || isUpdatingDeliveryPref) return;
+    setIsUpdatingDeliveryPref(true);
+    const errorMessage = await setDriverDeliveryPreference(driverAccount.id, next);
+    setIsUpdatingDeliveryPref(false);
+
+    if (errorMessage) {
+      Alert.alert("Couldn't update preference", 'Please check your connection and try again.');
+      return;
+    }
+    setDriverAccount({ ...driverAccount, deliveryEnabled: next });
+  };
 
   // Refresh customer + driver rows from the backend so the profile card and
   // the role switcher reflect reality (e.g. a driver application submitted on
@@ -50,6 +71,7 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
     // Clear previous state and go offline if switching away from driver mode
     if (finalRole === 'driver') {
       useRideStore.getState().resetRide();
+      useDeliveryStore.getState().reset();
     } else {
       if (driverAccount) {
         await useDriverStore.getState().goOffline(driverAccount.id);
@@ -85,11 +107,17 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
 
   // Handle sign out — the only place the session is cleared. Revokes the
   // InsForge session first, then clears AUTH_KEY (never ONBOARDING_COMPLETE).
+  //
+  // Also clears the Customer/Driver/Messaging stores' own cached data
+  // (ride history TTL, conversations TTL, active trip, etc.) -- these are
+  // module-level singletons that otherwise survive a sign-out untouched, so
+  // a different account signing in on the same device could briefly see
+  // the previous account's cached orders/messages/trip state before the
+  // next fetch overwrites it. Does not call goOffline() (no driverId is
+  // guaranteed here, and this is sign-out, not a role switch) -- just drops
+  // the local state and its caches.
   const handleSignOut = async () => {
-    await insforge.auth.signOut();
-    insforge.setAccessToken(null);
-    await setAuthed(false);
-    setRole('passenger');
+    await signOutAndResetApp();
     router.replace('/auth');
   };
 
@@ -134,42 +162,49 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
       icon: 'car-outline' as const,
       label: 'Ride Issues',
       subtitle: 'Report problems with your ride',
-      onPress: () => Alert.alert('Ride Issues', 'How can we help with your ride?'),
+      onPress: () => router.push('/help/ride'),
+    },
+    {
+      id: 'delivery-issues',
+      icon: 'cube-outline' as const,
+      label: 'Delivery Issues',
+      subtitle: 'Missing, late or damaged packages',
+      onPress: () => router.push('/help/delivery'),
     },
     {
       id: 'payment-issues',
       icon: 'card-outline' as const,
       label: 'Payment Issues',
       subtitle: 'Questions about charges or refunds',
-      onPress: () => Alert.alert('Payment Help', 'We\'re here to help with payments'),
+      onPress: () => router.push('/help/payment'),
     },
     {
       id: 'account-support',
       icon: 'person-outline' as const,
       label: 'Account Support',
       subtitle: 'Profile and account settings help',
-      onPress: () => Alert.alert('Account Support', 'Need help with your account?'),
+      onPress: () => router.push('/help/account'),
     },
     {
       id: 'contact-support',
       icon: 'chatbubble-outline' as const,
       label: 'Contact Support',
-      subtitle: 'Chat with our support team',
-      onPress: () => Alert.alert('Contact Support', 'Support: +260 XXX XXX XXX\nEmail: support@2go.zm'),
+      subtitle: 'Email, call or WhatsApp our team',
+      onPress: () => router.push('/help/contact'),
     },
     {
       id: 'safety',
       icon: 'shield-checkmark-outline' as const,
       label: 'Safety Center',
       subtitle: 'Emergency contacts and safety tips',
-      onPress: () => Alert.alert('Safety', 'Your safety is our priority'),
+      onPress: () => router.push('/help/safety'),
     },
     {
       id: 'about',
       icon: 'information-circle-outline' as const,
       label: 'About 2Go',
-      subtitle: 'Version 1.0.0',
-      onPress: () => Alert.alert('About', '2Go - Premium ride-hailing for Lusaka\n\nVersion 1.0.0'),
+      subtitle: `Version ${getAppVersion()} · Terms & Privacy`,
+      onPress: () => router.push('/help/about'),
     },
   ];
   
@@ -199,9 +234,9 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
     {
       id: 'privacy',
       icon: 'lock-closed-outline' as const,
-      label: 'Privacy & Data',
-      subtitle: 'Control your personal information',
-      onPress: () => Alert.alert('Privacy', 'Your data is safe with us'),
+      label: 'Privacy Policy',
+      subtitle: 'How we collect and use your data',
+      onPress: () => openWebPage(LEGAL_URLS.privacy),
     },
   ];
   
@@ -219,6 +254,13 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
           { text: 'Sign Out', style: 'destructive', onPress: handleSignOut },
         ]
       ),
+    },
+    {
+      id: 'delete-account',
+      icon: 'trash-outline' as const,
+      label: 'Delete Account',
+      subtitle: 'Permanently delete your account and data',
+      onPress: () => router.push('/help/delete-account'),
     },
     // Dev-only shortcut — never shown in production builds. Mirrors the
     // RoleSwitcher dev-testing pattern already used on this screen.
@@ -276,7 +318,20 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
               onStartOnboarding={handleStartOnboarding}
             />
           </View>
-          
+
+          {/* Service preferences -- driver-only, and only once approved
+              (an unapproved driver can't go online to receive either kind
+              of offer yet). */}
+          {role === 'driver' && driverAccount?.accountStatus === 'approved' && (
+            <View className="mt-4">
+              <ServicePreferences
+                deliveryEnabled={driverAccount.deliveryEnabled}
+                isUpdating={isUpdatingDeliveryPref}
+                onToggleDelivery={handleToggleDelivery}
+              />
+            </View>
+          )}
+
           {/* Saved addresses */}
           <View className="mt-4">
             <SavedAddressesList
@@ -308,7 +363,7 @@ export function AccountScreen({ onBack }: AccountScreenProps) {
           
           {/* Version */}
           <Text className="text-secondary text-xs text-center mt-6">
-            2Go Lusaka • v1.0.0
+            2Go • v{getAppVersion()}
           </Text>
         </ScrollView>
       </SafeAreaView>

@@ -657,7 +657,9 @@ export async function reverseGeocodeComponents(
 export async function getDistanceMatrix(
   origins: Location[],
   destinations: Location[],
-  mode: 'driving' | 'walking' | 'bicycling' | 'transit' = 'driving'
+  mode: 'driving' | 'walking' | 'bicycling' | 'transit' = 'driving',
+  /** Give up after this long and return null (the caller's fallback applies). No limit when omitted. */
+  timeoutMs?: number
 ): Promise<Array<{
   origin: Location;
   destination: Location;
@@ -684,11 +686,17 @@ export async function getDistanceMatrix(
       key: apiKey,
     });
 
-    const response = await fetch(
-      `${BASE_URL}/distancematrix/json?${params.toString()}`
-    );
-
-    const data = await response.json();
+    const controller = timeoutMs ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    let data: any;
+    try {
+      const response = await fetch(`${BASE_URL}/distancematrix/json?${params.toString()}`, {
+        signal: controller?.signal,
+      });
+      data = await response.json();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
 
     if (data.status !== 'OK') {
       console.error('Distance Matrix error:', data.status, data.error_message);

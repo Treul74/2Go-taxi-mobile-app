@@ -1,0 +1,65 @@
+-- Phase 1H: remove the one test artifact this migration can safely confirm
+-- and remove without a live database connection (Task 4, audit_reports/40
+-- §6 "Temporary test artifacts").
+--
+-- The task named four kinds of leftover test artifact to look for:
+--   * a table named zz_phase1c_test_log
+--   * P1C and P1D scenario test orders
+--   * temporary test drivers
+--   * other temporary test data / test-only database objects
+--
+-- None of these four are referenced anywhere in this repository: grepped
+-- migrations/*.sql, backend/db/baseline/*.sql, src/, and functions/ for
+-- "zz_phase1c_test_log", "phase1c_test", "phase1d_test", "P1C", "P1D" and
+-- found nothing. That means none of them were ever created by a migration
+-- file -- if they exist at all, they are rows or objects created directly
+-- against the live database during manual testing, outside the
+-- migration history, which this repository has no record of.
+--
+-- Per the task's own instruction ("Remove only confirmed test artifacts...
+-- Never delete real customer, driver or production data"), and because the
+-- InsForge CLI/MCP connection was unavailable for this entire session (see
+-- audit_reports/40), "confirmed" is not something that can honestly be done
+-- for the order/driver-row kinds from here -- there is no way to distinguish
+-- a P1C/P1D-era test order or test driver from a real one without querying
+-- the live database and looking at it. Guessing at a WHERE clause for that
+-- (e.g. matching on an email pattern or a date range) risks exactly what the
+-- task forbids: deleting real data. That part is left as a manual action --
+-- see the verification queries below, meant to be run and reviewed by hand
+-- before anyone deletes anything they identify.
+--
+-- The one artifact this migration CAN handle safely: a table literally named
+-- zz_phase1c_test_log. Its "zz_" prefix and name are specific enough that a
+-- collision with anything real is effectively impossible, so dropping it
+-- conditionally (only if it exists) carries no real risk either way.
+
+DROP TABLE IF EXISTS public.zz_phase1c_test_log;
+
+-- ---------------------------------------------------------------------------
+-- Manual verification queries (do not run as part of this migration -- read
+-- the output, decide by hand, then delete specific rows yourself if they
+-- are genuinely test data):
+-- ---------------------------------------------------------------------------
+--
+-- Any other "zz_"-prefixed or otherwise obviously test-named table:
+--   SELECT table_name FROM information_schema.tables
+--   WHERE table_schema = 'public' AND (table_name LIKE 'zz\_%' OR table_name ILIKE '%test%');
+--
+-- Customers/drivers with a test-looking email or name (adjust the pattern to
+-- whatever convention was actually used while testing Phase 1C/1D -- this is
+-- a starting point, not a confirmed list):
+--   SELECT id, first_name, last_name, email, created_at FROM public.customers
+--   WHERE email ILIKE '%test%' OR email ILIKE '%example%' OR first_name ILIKE '%test%';
+--   SELECT id, first_name, last_name, email, created_at FROM public.drivers
+--   WHERE email ILIKE '%test%' OR email ILIKE '%example%' OR first_name ILIKE '%test%';
+--
+-- Orders whose cancellation/expiry reason or address looks synthetic (Phase
+-- 1C added 'driver_unresponsive'/'orphaned_assignment'; a real production
+-- order should still never have a "test"-looking address):
+--   SELECT id, order_number, status, pickup_address, dropoff_address, cancellation_reason, created_at
+--   FROM public.orders
+--   WHERE pickup_address ILIKE '%test%' OR dropoff_address ILIKE '%test%';
+--
+-- Cross-check row counts before/after against whatever the admin dashboard
+-- (the separate project) reports as real order/driver/customer counts, if
+-- available, as a sanity check that nothing legitimate is swept up.

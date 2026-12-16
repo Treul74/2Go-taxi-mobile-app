@@ -73,7 +73,7 @@ export default function ProfileScreen() {
     <View className="flex-1 bg-background">
       <StatusBar barStyle="dark-content" />
       
-      <SafeAreaView className="flex-1" edges={['top']}>
+      <SafeAreaView className="flex-1" edges={['top', 'bottom']}>
         {/* Header */}
         <View className="flex-row items-center justify-between px-5 py-4">
           <BackButton onPress={() => router.back()} />

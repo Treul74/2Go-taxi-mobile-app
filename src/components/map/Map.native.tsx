@@ -245,6 +245,7 @@ export const Map = React.forwardRef<any, MapProps>(({
   cameraBearing = 0,
   driverVehicleVariant = 'comfort',
   navigationArrowMode = false,
+  navigationArrowUpright = false,
   vehicles = [],
   showPickupAsUserLocation = false,
   showSearchPulse = false,
@@ -505,14 +506,20 @@ export const Map = React.forwardRef<any, MapProps>(({
       >
         {/* Driver marker — animated top-down car (Uber style) normally, or a
             heading-aware directional arrow during turn-by-turn navigation.
-            Both are snapped to the route path with a road-derived heading. */}
+            Both are snapped to the route path with a road-derived heading.
+            The navigation arrow is not snapped again here: it uses the
+            engine's driverLocation as given (already matched onto the route
+            only when the driver is genuinely on it, otherwise the real
+            position) and the caller's driverHeading (the Driver's filtered
+            course) rather than the jitter-prone snapped-position bearing; when navigationArrowUpright is set the
+            camera is rotating course-up, so it keeps a screen rotation of 0. */}
         {snappedDriver ? (
           navigationArrowMode ? (
             <NavigationArrowMarker
               key="driver-marker"
-              coordinate={snappedDriver.position}
-              heading={snappedDriver.heading}
-              cameraBearing={cameraBearing}
+              coordinate={driverLocation ?? snappedDriver.position}
+              heading={navigationArrowUpright ? 0 : driverHeading}
+              cameraBearing={navigationArrowUpright ? 0 : cameraBearing}
             />
           ) : isDriverOwnMap ? (
             <DriverStaticPositionMarker
@@ -536,8 +543,8 @@ export const Map = React.forwardRef<any, MapProps>(({
             <NavigationArrowMarker
               key="driver-marker"
               coordinate={driverLocation}
-              heading={driverHeading}
-              cameraBearing={cameraBearing}
+              heading={navigationArrowUpright ? 0 : driverHeading}
+              cameraBearing={navigationArrowUpright ? 0 : cameraBearing}
             />
           )
         )}

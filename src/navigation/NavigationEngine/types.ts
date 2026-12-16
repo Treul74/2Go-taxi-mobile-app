@@ -116,8 +116,15 @@ export interface RouteStep {
 
 export interface RouteData {
   id: string;
-  /** Full decoded polyline for the entire route. */
+  /** Full decoded polyline for the entire route (Google's simplified overview polyline — used for drawing). */
   path: LatLng[];
+  /**
+   * Detailed path joined from every step's own polyline (`routeSnapping.joinStepPaths`)
+   * — follows the real road closely, so road matching, route progress and
+   * off-route checks use it. Absent on routes built elsewhere; read it via
+   * `RouteEngine.routeMatchingPath`, which falls back to `path`.
+   */
+  matchingPath?: LatLng[];
   steps: RouteStep[];
   distanceMeters: number;
   durationSeconds: number;
@@ -262,10 +269,27 @@ export interface NavigationState {
   actor: NavigationActor | null;
   /** The Driver's current position — this device's own GPS if `actor === 'driver'`, otherwise synced from the backend. */
   driverLocation: LatLng | null;
+  /**
+   * The Driver's latest raw GPS position on this device, never matched onto
+   * a route. `driverLocation` is what the map shows: while a route is
+   * active it is this fix matched onto the route when it is genuinely on it
+   * (bounded, direction-aware — `routeSnapping.matchToPath`), otherwise the
+   * same raw fix. Use this one for off-route detection, reroute origins, and
+   * anything published to the backend (telemetry, drivers table). Null on a
+   * Customer device.
+   */
+  driverRawLocation: LatLng | null;
   /** The Customer's current position — this device's own GPS if `actor === 'customer'`, otherwise synced from the backend (may be unavailable). */
   customerLocation: LatLng | null;
   /** The Driver's compass/GPS heading, degrees 0-360. Null until a fix with heading data arrives. */
   heading: number | null;
+  /**
+   * The Driver's filtered direction of travel (CourseFilter.ts), degrees
+   * 0-360 — the one value the course-up camera and the navigation arrow
+   * both use. Held while stationary or on poor fixes; null until a trusted
+   * course (or a route to start from) exists. Driver device only.
+   */
+  course: number | null;
   /** The Driver's current speed, meters/second. */
   speed: number | null;
 
@@ -387,8 +411,8 @@ export interface NavigationActions {
 export interface NavigationDataActions {
   /** Sets the full trip overview route (pickup -> destination). */
   setOverviewRoute: (route: RouteData | null) => void;
-  /** Records the current position/heading/speed from the device hardware. */
-  setGpsFix: (fix: GPSFix) => void;
+  /** Records the current position/heading/speed from the device hardware, plus the filtered `course` when given (omitted leaves `course` unchanged). */
+  setGpsFix: (fix: GPSFix, course?: number | null) => void;
   /**
    * Publishes a network-synced Driver position — e.g. a Customer
    * device forwarding the position it just received over its order's
@@ -435,5 +459,5 @@ export interface NavigationDataActions {
    * state. Result is identical either way; only the number of intermediate
    * store commits differs.
    */
-  setGpsFixWithProgress: (fix: GPSFix, progress: RouteProgress, snappedLocation: LatLng) => void;
+  setGpsFixWithProgress: (fix: GPSFix, progress: RouteProgress, snappedLocation: LatLng, course?: number | null) => void;
 }

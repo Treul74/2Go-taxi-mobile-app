@@ -202,6 +202,119 @@ Inline `style={{ ... }}` is allowed only for genuinely dynamic values such as:
 
 Do not use inline styles for static values that could be represented with NativeWind.
 
+## Surface Density (Flat, Unified Surface Design) — Mandatory Global Rule
+
+**Flat, Unified Surface Design is a mandatory, non-negotiable design standard for the entire 2Go application.** Every AI coding agent and developer must follow it whenever creating, modifying, or refactoring UI. It applies to all existing and future screens, features, and shared components, including Customer and Driver screens, ride booking, Delivery, Activity, Account, Profile, Wallet, Messages, Navigation, forms, lists, modals, bottom sheets, popovers, selection screens, loading states, empty states, and error states.
+
+This is the single authoritative surface-design rule for the project. Do not create competing or weaker versions of this rule elsewhere in `AGENTS.md`.
+
+### 1. Strict prohibition of nested cards
+
+**Nested card design is prohibited. Do not implement a card or visual surface inside another card or visual surface.** This includes:
+
+* A card, rounded panel, or visually distinct container inside another card.
+* Individual mini-cards for rows or options that belong to the same functional section.
+* A second background panel inside an existing content surface to group related information.
+* Repeated white, grey, tinted, or coloured backgrounds within one unified surface.
+* Nested borders, rounded corners, shadows, elevation, or decorative containers that create a card-within-card appearance.
+* Multiple visual containers wrapping the same related information.
+
+Do not reproduce nested-card layouts simply because they appear in a supplied screenshot, mockup, or reference design. Translate the intended information hierarchy into a flat, unified layout using the existing 2Go design system.
+
+Only an explicit, direct instruction from the user authorises an exception to this prohibition. A screenshot or design reference alone does not authorise nested cards.
+
+### 2. Use one unified surface for related content
+
+When several rows, options, or pieces of information belong to the same functional section, place them directly inside one shared visual surface.
+
+Within that surface:
+
+* Keep rows flat and aligned as part of the same surface.
+* Use subtle horizontal dividers where separation is needed.
+* Use spacing, typography, labels, alignment, and icons to establish hierarchy.
+* Keep related information together without giving each row its own card, background, border, or shadow.
+* Avoid excessive padding, gaps, and decorative elements.
+
+Do not add containers merely to make the interface appear more organised. The content structure and visual hierarchy should remain clear without nested surfaces.
+
+### 3. Separate functional sections using sibling surfaces
+
+Different functional sections may use separate surfaces when they serve distinct purposes. Those surfaces must be siblings at the screen-layout level, not nested inside one another.
+
+For example, a Delivery order screen may have separate surfaces for:
+
+* Courier selection.
+* Pickup and drop-off details.
+* Order summary and payment actions.
+
+Each section can have its own surface, but related rows inside each section remain flat within that section's shared surface.
+
+Do not flatten genuinely distinct functional sections into one oversized container. Use clear sibling surfaces where appropriate, while maintaining the prohibition on nested cards.
+
+### 4. Distinguish layout wrappers from visual surfaces
+
+Transparent layout wrappers are permitted when required for React Native layout, flexbox, alignment, positioning, scrolling, animation, or component composition.
+
+A layout wrapper must not introduce an unnecessary visual surface. A container becomes a visual surface when it adds a distinct background, border, rounded card appearance, shadow, or elevation.
+
+Do not confuse the technical need for layout wrappers with permission to create nested cards. Keep wrappers visually transparent unless they are the intentional outer surface of a distinct functional section.
+
+Interactive controls such as buttons, inputs, chips, and selection indicators may retain the styling needed to communicate their function. Do not turn groups of related controls or rows into nested decorative cards.
+
+### 5. Component reuse and consistency
+
+Before creating a new card, surface, row, or container component:
+
+* Inspect the existing shared UI components and patterns.
+* Reuse an existing component when it already satisfies the requirement.
+* Extract a shared component when the same row or section layout is independently repeated across screens.
+* Keep shared components compliant with this rule so one correction can improve every use.
+* Avoid duplicate components and unnecessary abstractions.
+
+When the same row or section layout appears in multiple files, prefer one shared implementation instead of independently styling each copy. This prevents inconsistent layouts and repeated design violations.
+
+### 6. Preserve the 2Go design system
+
+The existing 2Go colour palette, typography, spacing conventions, icons, and shared components are mandatory.
+
+A supplied screenshot or reference may guide layout, proportions, spacing, information hierarchy, and interactions. It does not override the 2Go colour palette, typography, or this surface-design rule.
+
+Never copy colours directly from a reference screenshot or introduce arbitrary backgrounds, brand colours, shadows, or decorative accents. Use the approved theme tokens and existing styling conventions.
+
+### 7. Required approach before implementing UI
+
+Before writing or changing UI code:
+
+1. Identify the screen's distinct functional sections.
+2. Group related rows and information into unified surfaces.
+3. Identify which sections genuinely require separate sibling surfaces.
+4. Check existing shared components before creating new ones.
+5. Plan hierarchy using spacing, typography, alignment, icons, and dividers rather than nested containers.
+
+Apply this approach to the complete affected screen, not only the component named in the task, while preserving unrelated functionality.
+
+### 8. Mandatory design-compliance review
+
+Before reporting a UI task as complete, inspect the resulting implementation and, where the runtime is available, the rendered screen. Verify all of the following:
+
+* [ ] No card or visual surface is nested inside another card or visual surface.
+* [ ] Related rows and options share one unified surface.
+* [ ] Individual rows have not been turned into unnecessary mini-cards.
+* [ ] There are no repeated or decorative background layers inside a unified surface.
+* [ ] There are no unnecessary nested borders, rounded containers, shadows, or elevation.
+* [ ] Distinct functional sections use separate sibling surfaces where appropriate.
+* [ ] Layout-only wrappers remain visually transparent unless intentionally serving as a section surface.
+* [ ] Dividers, spacing, typography, alignment, and icons provide the visual hierarchy.
+* [ ] The approved 2Go colour palette and typography are respected.
+* [ ] Existing interactions, state, and functionality are preserved.
+* [ ] The actual rendered screen has been visually inspected when a simulator/device is available.
+
+Passing TypeScript or other automated checks does not prove design compliance. A screen that works functionally but violates this standard must not be reported as visually complete. If visual inspection could not be performed, explicitly state that limitation.
+
+### 9. Existing-screen scope
+
+This rule applies globally to all future UI work. Updating this standard does not authorise an automatic refactor of every existing screen. Refactor existing screens only when the user requests that work or when it is directly necessary to complete the requested task. When a screen is modified, apply this standard to the complete affected layout and preserve unrelated functionality.
+
 ---
 
 # 6. 2Go Color System
@@ -764,6 +877,18 @@ InsForge provides:
 * AI gateway
 * Payments
 
+## One backend: `2Go_taxi`
+
+2Go is a live production app, not a prototype or test phase.
+
+The InsForge project `2Go_taxi` (linked in `.insforge/project.json`) is the single source of truth for the database, auth, storage and functions.
+
+* Do not create, link or use any other InsForge project (no `phase0-test`, staging or scratch projects).
+* Do not label work as "Phase 0", "test phase" or similar.
+* The mobile app and `2Go_taxi` are one system, not two separately-gated projects. When a task changes app behavior that depends on a backend object (a migration, function, trigger, RPC, view, or schedule), make **and deploy** that backend change as part of completing the same task — do not leave a required backend change undeployed, and do not stop to ask again whether to deploy it once the task itself has been requested.
+* Before deploying, still run the standard pre-deployment checks: confirm the linked project is `2Go_taxi` with the correct project ID, inspect the exact change being applied, confirm it is the only pending/targeted change (never sweep in unrelated pending migrations), and verify the result live afterward.
+* This does not change the posture for a pure audit/investigation task: that stays read-only unless the user separately asks for the fix to be implemented (and, per the rule above, deployed as part of that implementation task).
+
 ---
 
 # 21. Authentication
@@ -1182,3 +1307,24 @@ Do not:
 * Create duplicate route systems
 
 ---
+
+<!-- INSFORGE:START -->
+## InsForge backend
+
+This project uses [InsForge](https://insforge.dev): an all-in-one, open-source Postgres-based backend (BaaS) that gives this app a database, authentication, file storage, edge functions, realtime, an AI model gateway, and payments through one platform.
+
+- **Project:** **2Go_taxi** (API base `https://j84tf6zh.us-east.insforge.app`)
+- **Skills:** these InsForge skills are installed for supported coding agents. Reach for them before implementing any InsForge feature instead of guessing the API:
+  - `insforge`: app code with the `@insforge/sdk` client (database CRUD, auth, storage, edge functions, realtime, AI, email, and Stripe payments).
+  - `insforge-cli`: backend and infrastructure via the `insforge` CLI (projects, SQL, migrations, RLS policies, storage buckets, functions, secrets, payment setup, schedules, deploys).
+  - `insforge-debug`: diagnosing failures (SDK/HTTP errors, RLS denials, auth and OAuth issues) and running security or performance audits.
+  - `insforge-integrations`: wiring external auth providers (Clerk, Auth0, WorkOS, Better Auth, etc.) for JWT-based RLS, or the OKX x402 payment facilitator.
+  - `find-skills`: discovering additional skills on demand.
+- **Credentials:** app code reads keys from `.env.local`; the CLI reads `.insforge/project.json`. Never hardcode or commit keys.
+
+Key patterns:
+
+- Database inserts take an array: `insert([{ ... }])`.
+- Reference users with `auth.users(id)`; use `auth.uid()` in RLS policies.
+- For storage uploads, persist both the returned `url` and `key`.
+<!-- INSFORGE:END -->

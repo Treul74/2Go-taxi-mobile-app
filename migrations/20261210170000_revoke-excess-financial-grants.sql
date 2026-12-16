@@ -1,0 +1,70 @@
+-- Close a defense-in-depth gap in the financial column grants
+-- (audit_reports/41 section 7).
+--
+-- Reports 38 and 41 both claimed the sensitive orders financial columns and
+-- the ledger tables "have no column grant to authenticated at all" /
+-- "authenticated holds SELECT only". That was true for earnings_transactions
+-- (correctly revoked in 20261210090000) but false for two others, confirmed
+-- empirically against the live database catalog (information_schema and
+-- pg_policy), not just by reading migration source:
+--
+--   * public.orders: the baseline grants anon AND authenticated full
+--     table-level SELECT/INSERT/UPDATE/DELETE (information_schema.table_
+--     privileges), which applies to every column including fare_amount,
+--     driver_earnings, base_fare, service_fee_amount, service_fee_pct,
+--     distance_fare_amount, time_fare_amount, waiting_fare_amount,
+--     actual_distance_km. No prior migration narrowed this.
+--   * public.service_credit_transactions: unlike earnings_transactions,
+--     this table still carried the baseline's INSERT/UPDATE/DELETE grant to
+--     both anon and authenticated.
+--
+-- Neither gap is exploitable today -- verified, not assumed:
+--   * anon has no RLS policy at all on orders (every policy there is scoped
+--     to {authenticated} only -- pg_policy.polroles), so RLS's default-deny
+--     blocks every anon operation regardless of the grant.
+--   * authenticated has no DELETE policy on orders (only the admin ALL-
+--     policy, gated on is_admin()), so DELETE is default-denied for
+--     ordinary customers/drivers.
+--   * authenticated's permitted UPDATEs on orders are already filtered,
+--     column by column, by guard_order_changes()'s per-transition allowlist
+--     (20261210130000) -- read in full for this pass -- which never allows
+--     fare_amount/driver_earnings/base_fare/etc. to change under any actor
+--     or status transition.
+--   * service_credit_transactions had exactly one RLS policy, a SELECT-only
+--     policy for a driver's own rows -- no INSERT/UPDATE/DELETE policy
+--     exists, so those commands default-denied for authenticated too, even
+--     before this migration.
+--
+-- public.orders' table-level grant is deliberately NOT narrowed here.
+-- Tried first as a column-level REVOKE (matching the earnings_transactions
+-- pattern) and verified, empirically, that it is a no-op: Postgres column
+-- privileges are additive on top of table-level ones, so a column REVOKE
+-- cannot remove access a table-level GRANT already provides (confirmed via
+-- information_schema.column_privileges and has_column_privilege() before
+-- and after). Actually closing this would mean revoking authenticated's
+-- table-level INSERT/UPDATE on orders and re-granting back every one of the
+-- ~15 non-financial columns the real booking/trip flow writes directly
+-- (pickup/dropoff fields, status, driver_id, telemetry columns, timestamps,
+-- etc. -- all via PostgREST, not an RPC, per the RLS policies already on
+-- this table: customers_insert_own_orders, drivers_update_active_orders,
+-- drivers_complete_orders, customers_cancel_own_orders). That is a much
+-- larger, riskier grants-architecture change than this pass's scope
+-- ("identify and fix vulnerabilities introduced by the dispatch
+-- implementation", "no unrelated architectural changes") and not something
+-- to get wrong under time pressure. guard_order_changes() already fully and
+-- correctly enforces this column-by-column (read in full, confirmed), so
+-- orders' financial columns remain genuinely protected -- by the trigger,
+-- the only layer that was ever actually doing this job, not by a column
+-- grant that was already this broad before today's dispatch work and that
+-- no one has ever actually revoked. Documented as a known, pre-existing,
+-- non-exploitable gap in audit_reports/41; a full grants audit across every
+-- table (this pattern likely isn't unique to orders) is flagged there as a
+-- separate, larger follow-up.
+--
+-- service_credit_transactions has no such problem -- its grant was a plain
+-- table-level one with no legitimate direct-client writer to preserve
+-- (every real credit/debit goes through add_service_credits() /
+-- deduct_service_credits(), both SECURITY DEFINER, unaffected by this
+-- REVOKE), so it is fixed outright.
+
+REVOKE INSERT, UPDATE, DELETE ON public.service_credit_transactions FROM authenticated, anon;

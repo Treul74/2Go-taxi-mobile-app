@@ -42,8 +42,10 @@ const initialState: NavigationState = {
   // Live positions
   actor: null,
   driverLocation: null,
+  driverRawLocation: null,
   customerLocation: null,
   heading: null,
+  course: null,
   speed: null,
 
   // GPS
@@ -84,8 +86,10 @@ const IDLE_RESET_FIELDS: Partial<NavigationState> = {
   pickup: null,
   destination: null,
   driverLocation: null,
+  driverRawLocation: null,
   customerLocation: null,
   heading: null,
+  course: null,
   speed: null,
   route: null,
   overviewRoute: null,
@@ -135,9 +139,16 @@ function applyTransition(
 type NavigationStore = NavigationState & NavigationActions & NavigationDataActions;
 
 /** Pure patch computation shared by `setGpsFix` and `setGpsFixWithProgress` (Phase 7F) — kept as one function so the two call sites can never drift apart on what a fix update actually changes. */
-function gpsFixPatch(fix: GPSFix, snappedLocation?: LatLng): Pick<NavigationState, 'driverLocation' | 'heading' | 'speed' | 'gpsState'> {
+function gpsFixPatch(
+  fix: GPSFix,
+  snappedLocation?: LatLng,
+  course?: number | null
+): Pick<NavigationState, 'driverLocation' | 'driverRawLocation' | 'heading' | 'speed' | 'gpsState'> & Partial<Pick<NavigationState, 'course'>> {
   return {
+    // Omitted course leaves the stored one unchanged.
+    ...(course !== undefined ? { course } : {}),
     driverLocation: snappedLocation ?? fix.coordinate,
+    driverRawLocation: fix.coordinate,
     heading: fix.heading ?? null,
     speed: fix.speed ?? null,
     gpsState: {
@@ -263,8 +274,8 @@ export const useNavigationStore = create<NavigationStore>()((set) => ({
   // NavigationProvider (GPS) and the route-fetching screens (route) call
   // these, via `useNavigationStore.getState()` rather than `useNavigation()`.
 
-  setGpsFix: (fix: GPSFix) => {
-    set(gpsFixPatch(fix));
+  setGpsFix: (fix: GPSFix, course?: number | null) => {
+    set(gpsFixPatch(fix, undefined, course));
   },
 
   setDriverLocation: (location: LatLng | null, heading?: number | null) => {
@@ -318,7 +329,7 @@ export const useNavigationStore = create<NavigationStore>()((set) => ({
     set((state) => routeProgressPatch(state, progress));
   },
 
-  setGpsFixWithProgress: (fix: GPSFix, progress: RouteProgress, snappedLocation: LatLng) => {
-    set((state) => ({ ...gpsFixPatch(fix, snappedLocation), ...routeProgressPatch(state, progress) }));
+  setGpsFixWithProgress: (fix: GPSFix, progress: RouteProgress, snappedLocation: LatLng, course?: number | null) => {
+    set((state) => ({ ...gpsFixPatch(fix, snappedLocation, course), ...routeProgressPatch(state, progress) }));
   },
 }));

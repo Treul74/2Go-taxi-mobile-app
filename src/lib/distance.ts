@@ -26,3 +26,14 @@ export function formatManeuverDistance(meters: number): string {
     }
     return `${Math.round(meters)}m`;
 }
+
+/**
+ * True when a point is a usable pickup/drop-off coordinate: finite, within
+ * lat/lng range, and not the 0,0 placeholder an unset location defaults to.
+ */
+export function isValidCoordinate(latitude: number | null | undefined, longitude: number | null | undefined): boolean {
+    if (latitude == null || longitude == null) return false;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false;
+    if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return false;
+    return !(latitude === 0 && longitude === 0);
+}

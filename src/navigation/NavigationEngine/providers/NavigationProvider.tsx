@@ -52,12 +52,25 @@
  */
 
 import React, { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { calculateDistanceMeters } from '@/lib/distance';
+import { calculateBearing, matchToleranceMeters, matchToPath, snapToPath } from '@/lib/routeSnapping';
 import { useUserStore } from '@/state';
+import { INITIAL_COURSE_STATE, updateCourse, type CourseMath, type CourseState } from '../CourseFilter';
 import * as GPSManager from '../GPSManager';
+import { NavigationMode } from '../NavigationModes';
 import { navigationEventBus, type NavigationEventBus } from '../NavigationEvents';
 import { useNavigationStore } from '../NavigationStore';
-import { applyGpsFixWithProgress, checkAndReroute } from '../RouteProgressTracker';
-import type { GPSFix, LatLng } from '../types';
+import {
+  completeReroute,
+  INITIAL_OFF_ROUTE_STATE,
+  OFF_ROUTE_BEARING_TOLERANCE_DEG,
+  offRouteThresholdMeters,
+  updateOffRoute,
+  type OffRouteState,
+} from '../OffRouteMonitor';
+import { routeMatchingPath } from '../RouteEngine';
+import { applyGpsFixWithProgress, rerouteFromRawPosition } from '../RouteProgressTracker';
+import type { GPSFix } from '../types';
 
 /**
  * Dev-only transition visibility (Phase 5.5B, Task 2: "Log every transition
@@ -80,6 +93,12 @@ function logTransitionsInDev(): () => void {
   };
 }
 
+/** The shared distance/bearing implementations CourseFilter steers by. */
+const COURSE_MATH: CourseMath = {
+  distanceMeters: (a, b) => calculateDistanceMeters(a.latitude, a.longitude, b.latitude, b.longitude),
+  bearingDegrees: calculateBearing,
+};
+
 interface NavigationEngineContextValue {
   eventBus: NavigationEventBus;
 }
@@ -91,12 +110,13 @@ export interface NavigationProviderProps {
 }
 
 export function NavigationProvider({ children }: NavigationProviderProps) {
-  // Caller-owned state for RouteProgressTracker.checkAndReroute (see that
-  // function's own doc) — reset whenever the active route's id changes so
-  // movement-since-last-check tracking restarts against the new route
-  // instead of comparing against a position measured on a stale one.
-  const lastRerouteCheckRef = useRef<{ current: LatLng | null }>({ current: null });
-  const lastRouteIdRef = useRef<string | null>(null);
+  // Caller-owned state for the pure engine modules fed once per fix:
+  // CourseFilter (direction of travel), road matching (last matched segment,
+  // for continuity) and OffRouteMonitor (deviation counter, in-flight guard,
+  // cooldown). Plain refs — none of this is rendered.
+  const courseStateRef = useRef<CourseState>(INITIAL_COURSE_STATE);
+  const matchRef = useRef<{ routeId: string | null; segmentIndex: number | null }>({ routeId: null, segmentIndex: null });
+  const offRouteStateRef = useRef<OffRouteState>(INITIAL_OFF_ROUTE_STATE);
 
   // Resolves NavigationState.actor from the user's active role. 2Go's
   // legacy UserRole ('passenger'/'driver') is distinct from
@@ -142,21 +162,68 @@ export function NavigationProvider({ children }: NavigationProviderProps) {
       // synchronous store-subscriber notifications per tick (see
       // `RouteProgressTracker.applyGpsFixWithProgress`'s own doc). `route`
       // is read before applying the fix since a fix never changes it.
-      const routeBeforeFix = useNavigationStore.getState().route;
-      if (routeBeforeFix) {
-        applyGpsFixWithProgress(fix, routeBeforeFix);
+      const { route: routeBeforeFix, mode } = useNavigationStore.getState();
+      const matchingPath = routeBeforeFix ? routeMatchingPath(routeBeforeFix) : null;
+
+      // Filtered course for course-up navigation (CourseFilter.ts) — only
+      // while a trip is being navigated. Outside one the filter restarts, so
+      // a new trip never inherits a stale direction from an earlier one.
+      let course: number | null | undefined;
+      if (mode === NavigationMode.IDLE || mode === NavigationMode.OFFLINE) {
+        courseStateRef.current = INITIAL_COURSE_STATE;
       } else {
-        useNavigationStore.getState().setGpsFix(fix);
+        const routeBearing = matchingPath ? snapToPath(fix.coordinate, matchingPath)?.segmentBearing : null;
+        courseStateRef.current = updateCourse(
+          courseStateRef.current,
+          { ...fix, routeBearing },
+          COURSE_MATH
+        );
+        course = courseStateRef.current.course;
       }
 
-      const state = useNavigationStore.getState();
-      if (state.route && state.driverLocation) {
-        if (lastRouteIdRef.current !== state.route.id) {
-          lastRouteIdRef.current = state.route.id;
-          lastRerouteCheckRef.current.current = null;
-        }
-        void checkAndReroute(state.driverLocation, state.route, lastRerouteCheckRef.current).catch(() => {
-          // Non-critical — the next fix's reroute check will simply try again.
+      if (!routeBeforeFix || !matchingPath) {
+        matchRef.current = { routeId: null, segmentIndex: null };
+        useNavigationStore.getState().setGpsFix(fix, course);
+        return;
+      }
+
+      // Road matching, done once here for every consumer: show the driver on
+      // the planned route only when the raw fix is close to it (accuracy-
+      // aware) and travelling its way; otherwise show the real position.
+      if (matchRef.current.routeId !== routeBeforeFix.id) {
+        matchRef.current = { routeId: routeBeforeFix.id, segmentIndex: null };
+      }
+      const wasMatched = matchRef.current.segmentIndex !== null;
+      const match = matchToPath(fix.coordinate, matchingPath, {
+        maxDistanceM: matchToleranceMeters(fix.accuracy, wasMatched),
+        course: course ?? null,
+        previousSegmentIndex: matchRef.current.segmentIndex,
+      });
+      matchRef.current = { routeId: routeBeforeFix.id, segmentIndex: match?.segmentIndex ?? null };
+      applyGpsFixWithProgress(fix, routeBeforeFix, match?.position ?? fix.coordinate, course);
+
+      // Off-route detection on the RAW fix against the detailed route: on
+      // route = some segment within the accuracy-aware threshold pointing
+      // the way the driver is moving (direction only checked while moving).
+      const isMoving = courseStateRef.current.isMoving;
+      const onRoute =
+        matchToPath(fix.coordinate, matchingPath, {
+          maxDistanceM: offRouteThresholdMeters(fix.accuracy),
+          course: isMoving ? (course ?? null) : null,
+          maxBearingDiffDeg: OFF_ROUTE_BEARING_TOLERANCE_DEG,
+          previousSegmentIndex: match?.segmentIndex ?? null,
+        }) !== null;
+      const decision = updateOffRoute(offRouteStateRef.current, {
+        routeId: routeBeforeFix.id,
+        timestamp: fix.timestamp,
+        accuracy: fix.accuracy,
+        isMoving,
+        onRoute,
+      });
+      offRouteStateRef.current = decision.state;
+      if (decision.reroute) {
+        void rerouteFromRawPosition(fix.coordinate, routeBeforeFix, mode).finally(() => {
+          offRouteStateRef.current = completeReroute(offRouteStateRef.current);
         });
       }
     }

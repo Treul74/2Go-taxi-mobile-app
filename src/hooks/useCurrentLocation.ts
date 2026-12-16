@@ -111,13 +111,35 @@ export function useCurrentLocation() {
         hex9,
       });
 
+      // A fix can only arrive with access granted — also clears an earlier
+      // failure once GPSManager resumes tracking after a grant.
+      setPermissionStatus(Location.PermissionStatus.GRANTED);
+      setError(null);
       setLoading(false);
     }
+
+    // Keeps this hook's state live when access changes after mount (banner
+    // grant, return from Settings, location switched on/off). GPSManager
+    // restarts the watcher itself; this only mirrors the status.
+    const unsubscribePermission = GPSManager.on('PERMISSION_CHANGED', ({ payload }) => {
+      if (!isMounted) return;
+      if (!payload.servicesEnabled) {
+        setError('Location services are disabled');
+      } else if (!payload.foregroundGranted) {
+        setPermissionStatus(Location.PermissionStatus.DENIED);
+        setError('Location permission denied');
+      } else {
+        setPermissionStatus(Location.PermissionStatus.GRANTED);
+        setError(null);
+      }
+    });
 
     let unsubscribeFix: (() => void) | null = null;
 
     async function startWatchingLocation() {
       try {
+        // Stays subscribed even if the start below fails: GPSManager retries
+        // the start once access is granted, and fixes then arrive here.
         unsubscribeFix = GPSManager.onFix(applyFix);
 
         // A sibling consumer may already have GPSManager tracking active —
@@ -134,8 +156,6 @@ export function useCurrentLocation() {
         setPermissionStatus(Location.PermissionStatus.GRANTED);
       } catch (err) {
         if (!isMounted) return;
-        unsubscribeFix?.();
-        unsubscribeFix = null;
 
         const code = err instanceof GPSManager.GPSManagerError ? err.code : null;
         if (code === 'SERVICES_DISABLED') {
@@ -155,6 +175,7 @@ export function useCurrentLocation() {
     return () => {
       isMounted = false;
       unsubscribeFix?.();
+      unsubscribePermission();
       GPSManager.release();
     };
   }, []);

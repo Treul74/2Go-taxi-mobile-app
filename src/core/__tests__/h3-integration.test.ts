@@ -1,53 +1,47 @@
-/**
- * H3 GPS Integration Test
- * 
- * This file demonstrates the H3 hexagon integration with the GPS system.
- * Run this to verify that location hooks now return hex9 values.
- */
+// Run with: node --test --experimental-strip-types src/core/__tests__/h3-integration.test.ts
+//
+// Tests the h3-js calls spatialEngine.ts wraps (getHex9/getNearbyHexes/
+// getHexCenter), at resolution 9 (AGENTS.md §19: dispatch candidate search
+// uses H3 at resolution 9). Imports h3-js directly rather than
+// @/core/spatialEngine: that module's top-level `import '@/lib/polyfills'`
+// is a path-alias specifier plain Node has no mapping for, and the module
+// it resolves to exists only to patch TextEncoder/TextDecoder for Expo/RN --
+// nothing this test needs. spatialEngine.ts's own functions are one-line
+// wrappers (RESOLUTION locked to 9) around exactly these h3-js calls.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { cellToLatLng, gridDisk, latLngToCell } from 'h3-js';
 
-import { getHex9, getHexCenter, getNearbyHexes } from '@/core/spatialEngine';
+const RESOLUTION = 9;
+// Lusaka, Zambia.
+const LAT = -15.4167;
+const LNG = 28.2833;
 
-// Example: Lusaka, Zambia coordinates
-const testLocation = {
-    latitude: -15.4167,
-    longitude: 28.2833,
-    name: 'Lusaka City Center'
-};
+describe('H3 spatial indexing at resolution 9', () => {
+  it('converts GPS coordinates to a stable hex9 index', () => {
+    const hex9 = latLngToCell(LAT, LNG, RESOLUTION);
+    assert.equal(typeof hex9, 'string');
+    assert.ok(hex9.length > 0);
+    assert.equal(latLngToCell(LAT, LNG, RESOLUTION), hex9, 'same coordinates must always map to the same cell');
+  });
 
-console.log('=== H3 GPS Integration Test ===\n');
+  it('a 1-ring (gridDisk radius 1) returns the center plus its 6 neighbors', () => {
+    const hex9 = latLngToCell(LAT, LNG, RESOLUTION);
+    const ring1 = gridDisk(hex9, 1);
+    assert.equal(ring1.length, 7);
+    assert.ok(ring1.includes(hex9), 'the center cell must be included in its own disk');
+  });
 
-// Test 1: Convert GPS to hex9
-const hex9 = getHex9(testLocation.latitude, testLocation.longitude);
-console.log(`1. GPS to Hex9 Conversion:`);
-console.log(`   Location: ${testLocation.name}`);
-console.log(`   Coordinates: ${testLocation.latitude}, ${testLocation.longitude}`);
-console.log(`   Hex9: ${hex9}\n`);
+  it('a 2-ring (gridDisk radius 2) returns 19 cells', () => {
+    const hex9 = latLngToCell(LAT, LNG, RESOLUTION);
+    assert.equal(gridDisk(hex9, 2).length, 19);
+  });
 
-// Test 2: Get nearby hexagons
-const nearby1Ring = getNearbyHexes(hex9, 1);
-const nearby2Ring = getNearbyHexes(hex9, 2);
-console.log(`2. Nearby Hexagons:`);
-console.log(`   1-ring (center + neighbors): ${nearby1Ring.length} hexagons`);
-console.log(`   2-ring (wider area): ${nearby2Ring.length} hexagons\n`);
-
-// Test 3: Get hexagon center
-const center = getHexCenter(hex9);
-console.log(`3. Hexagon Center:`);
-console.log(`   Original: ${testLocation.latitude}, ${testLocation.longitude}`);
-console.log(`   Hex Center: ${center.latitude}, ${center.longitude}`);
-console.log(`   Difference: ~${Math.abs(testLocation.latitude - center.latitude) * 111000}m\n`);
-
-// Test 4: Simulate useCurrentLocation return value
-const mockLocationFromHook = {
-    latitude: testLocation.latitude,
-    longitude: testLocation.longitude,
-    address: 'Cairo Road, Lusaka, Lusaka Province',
-    hex9: hex9
-};
-
-console.log(`4. Mock useCurrentLocation() Return Value:`);
-console.log(JSON.stringify(mockLocationFromHook, null, 2));
-console.log('\n✅ All tests passed! H3 integration is working correctly.');
-
-export { };
-
+  it('the cell center is within ~170m (resolution 9) of the original point', () => {
+    const hex9 = latLngToCell(LAT, LNG, RESOLUTION);
+    const [centerLat, centerLng] = cellToLatLng(hex9);
+    // 1 degree of latitude is ~111km; resolution-9 hexagons are ~175m across.
+    const approxMetersOff = Math.hypot(centerLat - LAT, centerLng - LNG) * 111_000;
+    assert.ok(approxMetersOff < 200, `expected the hex center within ~200m, got ~${approxMetersOff.toFixed(1)}m`);
+  });
+});
